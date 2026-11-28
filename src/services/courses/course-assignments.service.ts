@@ -1757,3 +1757,82 @@ export async function revokeTrainingOverride(params: {
 
   return { success: true };
 }
+
+export interface AssignmentWarning {
+  employeeId: string;
+  employeeName: string;
+  procedureId: string;
+  procedureTitle: string;
+  requiredStationIds: string[];
+}
+
+/**
+ * Checks readiness of course assignment by verifying if candidate employees
+ * have matching stations for procedures linked in the course chapters.
+ */
+export async function checkCourseAssignmentReadiness(
+  courseId: string,
+  candidateEmployeeIds: string[],
+): Promise<{
+  hasMismatches: boolean;
+  warnings: AssignmentWarning[];
+}> {
+  if (!candidateEmployeeIds || candidateEmployeeIds.length === 0) {
+    return { hasMismatches: false, warnings: [] };
+  }
+
+  // 1. Fetch all procedures attached to this course's chapters
+  const linkedProcedures = await db
+    .select({
+      chapterNumber: trainingChapters.number,
+      procedureId: procedures.id,
+      titleEn: procedures.titleEn,
+      stationIds: procedures.stationIds,
+      showInListing: procedures.showInListing,
+    })
+    .from(trainingChapters)
+    .innerJoin(procedures, eq(trainingChapters.procedureId, procedures.id))
+    .where(eq(trainingChapters.courseId, courseId));
+
+  if (linkedProcedures.length === 0) {
+    return { hasMismatches: false, warnings: [] };
+  }
+
+  // 2. Fetch candidate employees with their stationIds
+  const candidateEmployees = await db
+    .select({
+      id: employees.id,
+      name: employees.name,
+      stationIds: employees.stationIds,
+    })
+    .from(employees)
+    .where(inArray(employees.id, candidateEmployeeIds));
+
+  const warnings: AssignmentWarning[] = [];
+
+  for (const emp of candidateEmployees) {
+    const empStations = new Set(emp.stationIds || []);
+    for (const proc of linkedProcedures) {
+      const procStations = proc.stationIds || [];
+      // If procedure has no stations or is kitchen-wide, everyone has access
+      if (procStations.length === 0) continue;
+
+      // Check if employee has at least one of the procedure's required stations
+      const hasMatch = procStations.some((stId) => empStations.has(stId));
+      if (!hasMatch) {
+        warnings.push({
+          employeeId: emp.id,
+          employeeName: emp.name,
+          procedureId: proc.procedureId,
+          procedureTitle: proc.titleEn,
+          requiredStationIds: procStations,
+        });
+      }
+    }
+  }
+
+  return {
+    hasMismatches: warnings.length > 0,
+    warnings,
+  };
+}

@@ -7,6 +7,7 @@ import {
   index,
   uuid,
   boolean,
+  integer,
 } from 'drizzle-orm/pg-core';
 import { subcategories } from './subcategories.schema.ts';
 import { quiz } from './quiz.schema.ts';
@@ -37,6 +38,11 @@ export const procedures = pgTable(
     procedureImage: text('procedure_image'),
     assignUsers: uuid('assign_users').array(),
     status: text('status').$type<ProcedureStatus>().notNull().default('draft'),
+    version: integer('version').notNull().default(1),
+    rootProcedureId: uuid('root_procedure_id'),
+    showInListing: boolean('show_in_listing').notNull().default(true),
+    changeSummaryEn: text('change_summary_en'),
+    changeSummaryEs: text('change_summary_es'),
     // Stores the status before archiving so it can be restored on unarchive.
     previousStatus: text('previous_status').$type<ProcedureStatus>(),
     blocksEn: jsonb('blocks_en').$type<unknown>().notNull(),
@@ -376,6 +382,11 @@ export const createProcedureInputSchema = z.object({
   promoStartsAt: z.string().nullable().optional(),
   promoAudience: z.enum(['station', 'everyone']).default('station').optional(),
   status: z.enum(['draft', 'published']).default('draft'),
+  showInListing: z.boolean().default(true).optional(),
+  changeSummaryEn: z.string().nullable().optional(),
+  changeSummaryEs: z.string().nullable().optional(),
+  createNewVersion: z.boolean().default(false).optional(),
+  bumpLinkedCourses: z.boolean().default(false).optional(),
   bodyEn: procedureBodySchema,
   bodyEs: procedureBodySchema,
 });

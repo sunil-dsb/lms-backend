@@ -1,4 +1,11 @@
-import { pgTable, text, timestamp, index, uuid } from 'drizzle-orm/pg-core';
+import {
+  pgTable,
+  text,
+  timestamp,
+  index,
+  uuid,
+  integer,
+} from 'drizzle-orm/pg-core';
 import { user } from './auth.schema.ts';
 import { z } from 'zod';
 
@@ -21,6 +28,10 @@ export const trainingCourses = pgTable(
       .$type<TrainingCourseStatus>()
       .notNull()
       .default('published'),
+    version: integer('version').notNull().default(1),
+    rootCourseId: uuid('root_course_id'),
+    changeSummaryEn: text('change_summary_en'),
+    changeSummaryEs: text('change_summary_es'),
     assignUsers: uuid('assign_users').array(),
     stationIds: uuid('station_ids').array(),
     locationIds: uuid('location_ids').array(),
@@ -88,6 +99,10 @@ export const updateCourseInputSchema = z.object({
   stationIds: z.array(z.string().uuid()).optional(),
   locationIds: z.array(z.string().uuid()).optional(),
   jobIds: z.array(z.string().uuid()).optional(),
+  createNewVersion: z.boolean().default(false).optional(),
+  changeSummaryEn: z.string().nullable().optional(),
+  changeSummaryEs: z.string().nullable().optional(),
+  reassignCompleted: z.boolean().default(false).optional(),
   /**
    * Full chapter array. When provided the service replaces the entire chapter
    * set (delete omitted chapters, upsert provided ones) inside a transaction.

@@ -259,6 +259,7 @@ export const filterProcedures = catchAsync(
         categoryIds,
         categoryType,
         search,
+        showInListing: status === 'archived' ? undefined : true,
       },
       page,
       limit,
@@ -329,6 +330,25 @@ export const getProcedure = catchAsync(
       .json(
         ApiResponse.success('Procedure retrieved successfully', { procedure }),
       );
+  },
+);
+
+// GET /api/v1/procedures/:id/versions  (super_admin, manager, supervisor)
+export const getProcedureVersions = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const id = req.params.id;
+    if (typeof id !== 'string' || id.length === 0) {
+      throw new ApiError('Missing procedure id', 400, true, '', {
+        code: 'INVALID_INPUT',
+      });
+    }
+
+    const versions = await proceduresService.getProcedureVersions(id);
+    res.status(200).json(
+      ApiResponse.success('Procedure versions retrieved successfully', {
+        versions,
+      }),
+    );
   },
 );
 

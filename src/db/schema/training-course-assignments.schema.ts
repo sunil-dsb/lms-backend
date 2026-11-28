@@ -2,6 +2,7 @@ import {
   boolean,
   date,
   index,
+  integer,
   pgTable,
   text,
   timestamp,
@@ -32,6 +33,9 @@ export const trainingCourseAssignments = pgTable(
     courseCompletedAt: timestamp('course_completed_at', {
       withTimezone: true,
     }),
+    completedVersion: integer('completed_version'),
+    needsRetake: boolean('needs_retake').notNull().default(false),
+    reassignedAt: timestamp('reassigned_at', { withTimezone: true }),
     assignedAt: timestamp('assigned_at', { withTimezone: true })
       .defaultNow()
       .notNull(),

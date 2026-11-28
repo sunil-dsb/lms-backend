@@ -186,6 +186,25 @@ export const getCourse = catchAsync(
   },
 );
 
+// GET /api/v1/courses/:id/versions
+export const getCourseVersions = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const idValidation = uuidParamSchema.safeParse(req.params.id);
+    if (!idValidation.success) {
+      throw new ApiError('Invalid course id format', 400, true, '', {
+        code: 'INVALID_INPUT',
+      });
+    }
+
+    const versions = await coursesService.getCourseVersions(idValidation.data);
+    res.status(200).json(
+      ApiResponse.success('Course versions retrieved successfully', {
+        versions,
+      }),
+    );
+  },
+);
+
 // POST /api/v1/courses
 export const createCourse = catchAsync(
   async (req: Request, res: Response): Promise<void> => {
@@ -300,6 +319,37 @@ export const deleteCourse = catchAsync(
     res
       .status(200)
       .json(ApiResponse.success('Training course deleted successfully', null));
+  },
+);
+
+// POST /api/v1/courses/:id/assignment-readiness
+export const checkAssignmentReadiness = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const idValidation = uuidParamSchema.safeParse(req.params.id);
+    if (!idValidation.success) {
+      throw new ApiError('Invalid course id format', 400, true, '', {
+        code: 'INVALID_INPUT',
+      });
+    }
+
+    const employeeIds = Array.isArray(req.body?.employeeIds)
+      ? req.body.employeeIds
+      : [];
+
+    const result =
+      await courseAssignmentsService.checkCourseAssignmentReadiness(
+        idValidation.data,
+        employeeIds,
+      );
+
+    res
+      .status(200)
+      .json(
+        ApiResponse.success(
+          'Assignment readiness evaluated successfully',
+          result,
+        ),
+      );
   },
 );
 

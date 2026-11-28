@@ -37,6 +37,8 @@ import { subcategories } from '../../db/subcategories.schema.ts';
 import { categories } from '../../db/categories.schema.ts';
 import { stations } from '../../db/stations.schema.ts';
 import { employees } from '../../db/employee.schema.ts';
+import { trainingChapters } from '../../db/schema/training-chapters.schema.ts';
+import { updateCourse } from '../courses/courses.service.ts';
 import {
   publicSubcategory,
   type PublicSubcategory,
@@ -72,6 +74,11 @@ export interface PublicProcedure {
   promoAudience: 'station' | 'everyone';
   status: ProcedureStatus;
   previousStatus: ProcedureStatus | null;
+  version?: number;
+  rootProcedureId?: string | null;
+  showInListing?: boolean;
+  changeSummaryEn?: string | null;
+  changeSummaryEs?: string | null;
   bodyEn?: ProcedureBody;
   bodyEs?: ProcedureBody;
   createdBy: string | null;
@@ -129,6 +136,11 @@ export function publicProcedure(
     promoAudience: (p.promoAudience as 'station' | 'everyone') ?? 'station',
     status: p.status,
     previousStatus: (p.previousStatus as ProcedureStatus) ?? null,
+    version: p.version ?? 1,
+    rootProcedureId: p.rootProcedureId ?? null,
+    showInListing: p.showInListing ?? true,
+    changeSummaryEn: p.changeSummaryEn ?? null,
+    changeSummaryEs: p.changeSummaryEs ?? null,
     createdBy: p.createdBy,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
@@ -327,6 +339,11 @@ export async function createProcedure(
     promoAudience: input.promoAudience ?? 'station',
     promoStartsAt: input.promoStartsAt ? new Date(input.promoStartsAt) : null,
     status: input.status,
+    version: 1,
+    showInListing:
+      input.showInListing !== undefined ? input.showInListing : true,
+    changeSummaryEn: input.changeSummaryEn ?? null,
+    changeSummaryEs: input.changeSummaryEs ?? null,
     blocksEn: bodyEn,
     blocksEs: bodyEs,
     createdBy: actor.userId || null,
@@ -481,6 +498,41 @@ export async function updateProcedure(
     }
   }
 
+  // If creating a new version, snapshot the existing version into an archived row first
+  // so every version is preserved as its own DB entry!
+  const rootId = existing.rootProcedureId ?? existing.id;
+  if (input.createNewVersion === true) {
+    const archiveSlug = `${existing.slug}-v${existing.version ?? 1}-${crypto.randomUUID().slice(0, 6)}`;
+    await db.insert(procedures).values({
+      id: crypto.randomUUID(),
+      slug: archiveSlug,
+      titleEn: existing.titleEn,
+      titleEs: existing.titleEs,
+      purposeEn: existing.purposeEn,
+      purposeEs: existing.purposeEs,
+      subcategoryId: existing.subcategoryId,
+      stationIds: existing.stationIds,
+      quizId: existing.quizId,
+      procedureImage: existing.procedureImage,
+      assignUsers: existing.assignUsers,
+      status: 'archived',
+      version: existing.version ?? 1,
+      rootProcedureId: rootId,
+      showInListing: false,
+      changeSummaryEn: existing.changeSummaryEn,
+      changeSummaryEs: existing.changeSummaryEs,
+      blocksEn: existing.blocksEn,
+      blocksEs: existing.blocksEs,
+      isPromo: false,
+      promoExpiresAt: null,
+      promoStartsAt: null,
+      promoAudience: existing.promoAudience ?? 'station',
+      createdBy: existing.createdBy,
+      createdAt: existing.createdAt,
+      updatedAt: new Date(),
+    });
+  }
+
   await db
     .update(procedures)
     .set({
@@ -516,6 +568,19 @@ export async function updateProcedure(
       ...(input.status !== undefined && {
         status: input.status,
         previousStatus: null,
+      }),
+      ...(input.createNewVersion === true && {
+        version: (existing.version ?? 1) + 1,
+        rootProcedureId: rootId,
+      }),
+      ...(input.showInListing !== undefined && {
+        showInListing: input.showInListing,
+      }),
+      ...(input.changeSummaryEn !== undefined && {
+        changeSummaryEn: input.changeSummaryEn,
+      }),
+      ...(input.changeSummaryEs !== undefined && {
+        changeSummaryEs: input.changeSummaryEs,
       }),
       ...(bodyEn !== undefined && { blocksEn: bodyEn }),
       ...(bodyEs !== undefined && { blocksEs: bodyEs }),
@@ -574,6 +639,36 @@ export async function updateProcedure(
     });
   }
 
+  // If requested, also create a new version for any course linking this procedure
+  if (input.createNewVersion === true && input.bumpLinkedCourses === true) {
+    try {
+      const linkedChapters = await db
+        .select({ courseId: trainingChapters.courseId })
+        .from(trainingChapters)
+        .where(eq(trainingChapters.procedureId, id));
+
+      const linkedCourseIds = Array.from(
+        new Set(linkedChapters.map((c) => c.courseId).filter(Boolean)),
+      );
+
+      for (const courseId of linkedCourseIds) {
+        await updateCourse(
+          courseId,
+          {
+            createNewVersion: true,
+            changeSummaryEn: `Updated linked procedure: ${input.titleEn || existing.titleEn}`,
+            changeSummaryEs: `Procedimiento vinculado actualizado: ${input.titleEs || existing.titleEs}`,
+          },
+          actor,
+        );
+      }
+    } catch (err) {
+      logger.warn(
+        `Failed to auto-bump linked courses for procedure ${id}: ${err}`,
+      );
+    }
+  }
+
   return pub;
 }
 
@@ -625,12 +720,13 @@ export async function listProcedures(
     categoryType?: string | undefined;
     search?: string | undefined;
     includeBody?: boolean | undefined;
+    showInListing?: boolean | undefined;
   } = {},
   page: number = 1,
   limit: number = 10,
 ): Promise<PaginatedResult<PublicProcedure>> {
-  // 1. Auto-archive any expired promo dishes
-  await autoArchiveExpiredPromos();
+  // 1. Auto-archive any expired promo dishes in background so read queries are not blocked
+  void autoArchiveExpiredPromos();
 
   const conditions: SQL[] = [];
 
@@ -665,26 +761,28 @@ export async function listProcedures(
         )}]`
       : undefined;
 
+    // Gating check: if show_in_listing is false, only show if the employee has completed
+    // the course chapter where this procedure is attached.
+    const gatedUnlockMatch = sql`(${procedures.showInListing} = true OR EXISTS (
+      SELECT 1 FROM training_chapters tc
+      JOIN training_course_assignments tca ON tca.course_id = tc.course_id
+      WHERE tc.procedure_id = ${procedures.id}
+        AND tca.employee_id = ${empId}::uuid
+        AND tca.course_completed_at IS NOT NULL
+    ))`;
+
     if (filter.scope === 'mine') {
-      conditions.push(userMatch);
+      conditions.push(and(userMatch, gatedUnlockMatch)!);
     } else if (filter.scope === 'promos') {
       // Active promo dishes are visible kitchen-wide for all staff
       conditions.push(sql`${procedures.isPromo} = true`);
     } else {
       // Employees can see procedures assigned to them or their stations.
-      // Unscoped, non-promo procedures are kitchen-wide.
-      //
-      // Promos are employee-assigned through the same `assignUsers` list a
-      // manager fills in the editor's Assign block: a promo row is visible
-      // to a viewer only when their employee id is in `assign_users`, and
-      // stations never widen it. Legacy rows with NULL `assign_users` keep
-      // station-based visibility; a newly saved empty array means nobody is
-      // selected and must not widen visibility to the whole station.
       const visibilityMatches: SQL[] = [userMatch];
       // Active published promo dishes are featured kitchen-wide for staff
       visibilityMatches.push(sql`${procedures.isPromo} = true`);
       if (stationMatch) {
-        // Non-promo rows: station overlap as before.
+        // Non-promo rows: station overlap
         visibilityMatches.push(
           sql`${procedures.isPromo} = false AND ${stationMatch}`,
         );
@@ -692,7 +790,7 @@ export async function listProcedures(
       const kitchenWideMatch = sql`${procedures.isPromo} = false AND coalesce(array_length(${procedures.stationIds}, 1), 0) = 0`;
       visibilityMatches.push(kitchenWideMatch);
 
-      conditions.push(or(...visibilityMatches)!);
+      conditions.push(and(or(...visibilityMatches)!, gatedUnlockMatch)!);
     }
   } else if (filter.stationIds && filter.stationIds.length > 0) {
     conditions.push(
@@ -726,25 +824,47 @@ export async function listProcedures(
     );
   }
 
+  // Filter out archived version snapshots (showInListing=false) when explicitly requested
+  if (filter.showInListing === true) {
+    conditions.push(eq(procedures.showInListing, true));
+  }
+
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
   const offset = (page - 1) * limit;
 
-  const rows = await db
+  const needsCategoryJoin = Boolean(
+    (filter.categoryIds && filter.categoryIds.length > 0) ||
+    (filter.categoryType && filter.categoryType.trim().length > 0),
+  );
+
+  const baseQuery = db
     .select({ proc: procedures, subcategory: subcategories })
     .from(procedures)
-    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
-    .leftJoin(categories, eq(categories.id, subcategories.categoryId))
-    .where(whereClause)
-    .orderBy(desc(procedures.updatedAt))
-    .limit(limit)
-    .offset(offset);
+    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId));
 
-  const [countRes] = await db
+  const rows = needsCategoryJoin
+    ? await baseQuery
+        .leftJoin(categories, eq(categories.id, subcategories.categoryId))
+        .where(whereClause)
+        .orderBy(desc(procedures.updatedAt))
+        .limit(limit)
+        .offset(offset)
+    : await baseQuery
+        .where(whereClause)
+        .orderBy(desc(procedures.updatedAt))
+        .limit(limit)
+        .offset(offset);
+
+  const baseCountQuery = db
     .select({ total: count() })
     .from(procedures)
-    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
-    .leftJoin(categories, eq(categories.id, subcategories.categoryId))
-    .where(whereClause);
+    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId));
+
+  const [countRes] = needsCategoryJoin
+    ? await baseCountQuery
+        .leftJoin(categories, eq(categories.id, subcategories.categoryId))
+        .where(whereClause)
+    : await baseCountQuery.where(whereClause);
 
   const allAssignedIds = new Set<string>();
   for (const row of rows) {
@@ -862,6 +982,65 @@ export async function getProcedureBySlug(
   }
 
   return pub;
+}
+
+/**
+ * Returns all versions sharing the same root procedure lineage.
+ * Ordered newest version first.
+ */
+export async function getProcedureVersions(
+  idOrSlug: string,
+): Promise<PublicProcedure[]> {
+  const isUuid =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      idOrSlug,
+    );
+
+  let current = isUuid
+    ? (
+        await db
+          .select({
+            id: procedures.id,
+            rootProcedureId: procedures.rootProcedureId,
+          })
+          .from(procedures)
+          .where(eq(procedures.id, idOrSlug))
+          .limit(1)
+      )[0]
+    : undefined;
+
+  if (!current) {
+    const [bySlug] = await db
+      .select({
+        id: procedures.id,
+        rootProcedureId: procedures.rootProcedureId,
+      })
+      .from(procedures)
+      .where(eq(procedures.slug, idOrSlug))
+      .limit(1);
+    current = bySlug;
+  }
+
+  if (!current) {
+    throw Object.assign(new ApiError('Procedure not found', 404), {
+      errorCode: 'NOT_FOUND',
+    });
+  }
+
+  const rootId = current.rootProcedureId ?? current.id;
+
+  const rows = await db
+    .select({ proc: procedures, subcategory: subcategories })
+    .from(procedures)
+    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
+    .where(
+      or(eq(procedures.id, rootId), eq(procedures.rootProcedureId, rootId)),
+    )
+    .orderBy(desc(procedures.version), desc(procedures.updatedAt));
+
+  return rows.map((r) =>
+    publicProcedure({ ...r.proc, subcategory: r.subcategory }),
+  );
 }
 
 /** Archive a procedure (draft → archived or published → archived).

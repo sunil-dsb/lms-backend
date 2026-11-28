@@ -4,6 +4,7 @@ import {
   getAllProcedures,
   filterProcedures,
   getProcedure,
+  getProcedureVersions,
   publishProcedure,
   updateProcedureStations,
   archiveProcedure,
@@ -31,6 +32,14 @@ proceduresRoute.get(
 
 // Public read route (any logged-in employee)
 proceduresRoute.get('/assigned', requireAuth, getAssignedProcedures);
+
+// Procedure versions history route (must be before /:slug)
+proceduresRoute.get(
+  '/:id/versions',
+  requireAuth,
+  requireRoles(['super_admin', 'manager', 'supervisor']),
+  getProcedureVersions,
+);
 
 // Public read route (any logged-in employee)
 proceduresRoute.get('/:slug', requireAuth, getProcedure);
