@@ -143,6 +143,11 @@ type EmployeeTrainingRow = {
   purposeEn: string;
   purposeEs: string;
   courseStatus: TrainingCourseStatus;
+  version?: number | null;
+  changeSummaryEn?: string | null;
+  changeSummaryEs?: string | null;
+  needsRetake?: boolean;
+  completedVersion?: number | null;
   isRequired: boolean;
   dueDate: string;
   assignedAt: Date;
@@ -170,6 +175,11 @@ export async function listEmployeeTraining(employeeId: string) {
         purposeEn: trainingCourses.purposeEn,
         purposeEs: trainingCourses.purposeEs,
         courseStatus: trainingCourses.status,
+        version: trainingCourses.version,
+        changeSummaryEn: trainingCourses.changeSummaryEn,
+        changeSummaryEs: trainingCourses.changeSummaryEs,
+        needsRetake: trainingCourseAssignments.needsRetake,
+        completedVersion: trainingCourseAssignments.completedVersion,
         isRequired: trainingCourseAssignments.isRequired,
         dueDate: trainingCourseAssignments.dueDate,
         assignedAt: trainingCourseAssignments.assignedAt,
@@ -209,6 +219,11 @@ export async function listEmployeeTraining(employeeId: string) {
         purposeEn: trainingCourses.purposeEn,
         purposeEs: trainingCourses.purposeEs,
         courseStatus: trainingCourses.status,
+        version: trainingCourses.version,
+        changeSummaryEn: trainingCourses.changeSummaryEn,
+        changeSummaryEs: trainingCourses.changeSummaryEs,
+        needsRetake: trainingCourseAssignments.needsRetake,
+        completedVersion: trainingCourseAssignments.completedVersion,
         isRequired: trainingCourseAssignments.isRequired,
         dueDate: trainingCourseAssignments.dueDate,
         assignedAt: trainingCourseAssignments.assignedAt,
@@ -879,6 +894,8 @@ export async function getEmployeeTrainingCourse(
         ? Math.round((completedChapterCount / chapters.length) * 100)
         : 0,
       status: detailStatus,
+      needsRetake: assignment.needsRetake ?? false,
+      completedVersion: assignment.completedVersion ?? null,
     },
     course: {
       id: course.id,
@@ -886,6 +903,9 @@ export async function getEmployeeTrainingCourse(
       titleEs: course.titleEs,
       purposeEn: course.purposeEn,
       purposeEs: course.purposeEs,
+      version: course.version ?? 1,
+      changeSummaryEn: course.changeSummaryEn ?? null,
+      changeSummaryEs: course.changeSummaryEs ?? null,
       chapters,
     },
   };

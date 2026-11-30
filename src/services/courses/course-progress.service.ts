@@ -184,11 +184,24 @@ export async function completeCurrentChapter(
       .limit(1);
 
     const completedAt = new Date();
+    let courseVersion: number | null = null;
+    if (!nextChapter) {
+      const [crs] = await tx
+        .select({ version: trainingCourses.version })
+        .from(trainingCourses)
+        .where(eq(trainingCourses.id, courseId))
+        .limit(1);
+      courseVersion = crs?.version ?? 1;
+    }
+
     await tx
       .update(trainingCourseAssignments)
       .set({
         currentChapterId: nextChapter?.id ?? null,
         courseCompletedAt: nextChapter ? null : completedAt,
+        ...(nextChapter
+          ? {}
+          : { needsRetake: false, completedVersion: courseVersion }),
       })
       .where(
         and(
