@@ -6,6 +6,7 @@ import {
   desc,
   eq,
   inArray,
+  isNull,
   notInArray,
   or,
   sql,
@@ -570,6 +571,178 @@ export async function isProcedureInEmployeeRequiredCourse(
         block.procedureIds.includes(procedure.id),
     );
   });
+}
+
+export interface CourseLockInfo {
+  courseId: string;
+  courseTitleEn: string;
+  courseTitleEs: string;
+  needsRetake?: boolean;
+}
+
+/**
+ * Returns a Map of procedureId/slug -> CourseLockInfo for all procedures
+ * attached to published courses assigned to this employee that are either
+ * incomplete (courseCompletedAt IS NULL) or require retake (needsRetake === true).
+ */
+export async function getEmployeeCourseLockedProcedures(
+  employeeId: string,
+): Promise<Map<string, CourseLockInfo>> {
+  const lockedProceduresMap = new Map<string, CourseLockInfo>();
+  if (!employeeId) return lockedProceduresMap;
+
+  // 1. Find all active course assignments for this employee that are NOT completed or require retake
+  const incompleteAssignments = await db
+    .select({
+      courseId: trainingCourseAssignments.courseId,
+      needsRetake: trainingCourseAssignments.needsRetake,
+      courseCompletedAt: trainingCourseAssignments.courseCompletedAt,
+      titleEn: trainingCourses.titleEn,
+      titleEs: trainingCourses.titleEs,
+    })
+    .from(trainingCourseAssignments)
+    .innerJoin(
+      trainingCourses,
+      eq(trainingCourseAssignments.courseId, trainingCourses.id),
+    )
+    .where(
+      and(
+        eq(trainingCourseAssignments.employeeId, employeeId),
+        eq(trainingCourses.status, 'published'),
+        or(
+          isNull(trainingCourseAssignments.courseCompletedAt),
+          eq(trainingCourseAssignments.needsRetake, true),
+        ),
+      ),
+    );
+
+  if (incompleteAssignments.length === 0) return lockedProceduresMap;
+
+  const courseIds = incompleteAssignments.map((a) => a.courseId);
+  const courseInfoMap = new Map(
+    incompleteAssignments.map((a) => [
+      a.courseId,
+      {
+        courseId: a.courseId,
+        courseTitleEn: a.titleEn,
+        courseTitleEs: a.titleEs,
+        needsRetake: Boolean(a.needsRetake),
+      },
+    ]),
+  );
+
+  // 2. Fetch all chapters for these courses
+  const chapters = await db
+    .select({
+      courseId: trainingChapters.courseId,
+      procedureId: trainingChapters.procedureId,
+      blocks: trainingChapters.blocks,
+    })
+    .from(trainingChapters)
+    .where(inArray(trainingChapters.courseId, courseIds));
+
+  // 3. Collect all referenced procedure IDs
+  const rawProcedureIds = new Set<string>();
+  for (const chapter of chapters) {
+    if (chapter.procedureId) rawProcedureIds.add(chapter.procedureId);
+    const blocks = Array.isArray(chapter.blocks) ? chapter.blocks : [];
+    for (const block of blocks) {
+      if (
+        block &&
+        typeof block === 'object' &&
+        'kind' in block &&
+        block.kind === 'linked_procedures' &&
+        'procedureIds' in block &&
+        Array.isArray(block.procedureIds)
+      ) {
+        for (const pid of block.procedureIds) {
+          if (typeof pid === 'string' && pid.length > 0) {
+            rawProcedureIds.add(pid);
+          }
+        }
+      }
+    }
+  }
+
+  if (rawProcedureIds.size === 0) return lockedProceduresMap;
+
+  // 4. Resolve full procedure records (including rootProcedureId and slug) to handle versioning
+  const procs = await db
+    .select({
+      id: procedures.id,
+      rootProcedureId: procedures.rootProcedureId,
+      slug: procedures.slug,
+    })
+    .from(procedures)
+    .where(
+      or(
+        inArray(procedures.id, Array.from(rawProcedureIds)),
+        inArray(procedures.rootProcedureId, Array.from(rawProcedureIds)),
+      ),
+    );
+
+  for (const proc of procs) {
+    const matchingChapter = chapters.find((ch) => {
+      if (
+        ch.procedureId === proc.id ||
+        (proc.rootProcedureId && ch.procedureId === proc.rootProcedureId)
+      ) {
+        return true;
+      }
+      const blocks = Array.isArray(ch.blocks) ? ch.blocks : [];
+      return blocks.some(
+        (b) =>
+          b &&
+          typeof b === 'object' &&
+          'kind' in b &&
+          b.kind === 'linked_procedures' &&
+          'procedureIds' in b &&
+          Array.isArray(b.procedureIds) &&
+          (b.procedureIds.includes(proc.id) ||
+            (proc.rootProcedureId &&
+              b.procedureIds.includes(proc.rootProcedureId))),
+      );
+    });
+
+    if (matchingChapter) {
+      const info = courseInfoMap.get(matchingChapter.courseId);
+      if (info) {
+        lockedProceduresMap.set(proc.id, info);
+        lockedProceduresMap.set(proc.slug, info);
+        if (proc.rootProcedureId) {
+          lockedProceduresMap.set(proc.rootProcedureId, info);
+        }
+      }
+    }
+  }
+
+  // Also map rawProcedureIds directly in case any wasn't found in procs query
+  for (const chapter of chapters) {
+    const info = courseInfoMap.get(chapter.courseId);
+    if (!info) continue;
+    if (chapter.procedureId && !lockedProceduresMap.has(chapter.procedureId)) {
+      lockedProceduresMap.set(chapter.procedureId, info);
+    }
+    const blocks = Array.isArray(chapter.blocks) ? chapter.blocks : [];
+    for (const block of blocks) {
+      if (
+        block &&
+        typeof block === 'object' &&
+        'kind' in block &&
+        block.kind === 'linked_procedures' &&
+        'procedureIds' in block &&
+        Array.isArray(block.procedureIds)
+      ) {
+        for (const pid of block.procedureIds) {
+          if (typeof pid === 'string' && !lockedProceduresMap.has(pid)) {
+            lockedProceduresMap.set(pid, info);
+          }
+        }
+      }
+    }
+  }
+
+  return lockedProceduresMap;
 }
 
 /**

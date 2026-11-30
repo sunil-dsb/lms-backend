@@ -6,6 +6,8 @@ import {
   desc,
   eq,
   inArray,
+  isNull,
+  notInArray,
   sql,
   count,
   ilike,
@@ -79,6 +81,11 @@ export interface PublicProcedure {
   showInListing?: boolean;
   changeSummaryEn?: string | null;
   changeSummaryEs?: string | null;
+  isLocked?: boolean;
+  lockedCourseId?: string;
+  lockedCourseTitleEn?: string;
+  lockedCourseTitleEs?: string;
+  lockedReason?: string;
   bodyEn?: ProcedureBody;
   bodyEs?: ProcedureBody;
   createdBy: string | null;
@@ -721,6 +728,7 @@ export async function listProcedures(
     search?: string | undefined;
     includeBody?: boolean | undefined;
     showInListing?: boolean | undefined;
+    excludedProcedureIds?: string[] | undefined;
   } = {},
   page: number = 1,
   limit: number = 10,
@@ -827,6 +835,24 @@ export async function listProcedures(
   // Filter out archived version snapshots (showInListing=false) when explicitly requested
   if (filter.showInListing === true) {
     conditions.push(eq(procedures.showInListing, true));
+  }
+
+  // Option B: Completely hide procedures locked by incomplete or retake-required courses
+  if (filter.excludedProcedureIds && filter.excludedProcedureIds.length > 0) {
+    const validUuids = filter.excludedProcedureIds.filter((id) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        id,
+      ),
+    );
+    if (validUuids.length > 0) {
+      conditions.push(notInArray(procedures.id, validUuids));
+      conditions.push(
+        or(
+          isNull(procedures.rootProcedureId),
+          notInArray(procedures.rootProcedureId, validUuids),
+        )!,
+      );
+    }
   }
 
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
