@@ -37,7 +37,7 @@ proceduresRoute.get('/assigned', requireAuth, getAssignedProcedures);
 proceduresRoute.get(
   '/:id/versions',
   requireAuth,
-  requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireRoles(['super_admin', 'manager', 'supervisor', 'employee']),
   getProcedureVersions,
 );
 

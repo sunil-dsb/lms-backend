@@ -370,7 +370,10 @@ export const assignCourse = catchAsync(
         req.body?.userIds ||
         (Array.isArray(req.body) ? req.body : []),
       stationIds: req.body?.stationIds,
+      locationIds: req.body?.locationIds,
+      jobIds: req.body?.jobIds,
       dueDate: req.body?.dueDate,
+      dueDays: req.body?.dueDays,
       mode: req.body?.mode || 'add',
       isRequired: req.body?.isRequired,
     };

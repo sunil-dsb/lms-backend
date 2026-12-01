@@ -326,6 +326,7 @@ export async function createProcedure(
 
   const id = crypto.randomUUID();
   const slug = await generateUniqueSlug(slugify(input.titleEn));
+  const now = new Date();
 
   await db.insert(procedures).values({
     id,
@@ -354,6 +355,8 @@ export async function createProcedure(
     blocksEn: bodyEn,
     blocksEs: bodyEs,
     createdBy: actor.userId || null,
+    createdAt: now,
+    updatedAt: now,
   });
 
   const [row] = await db
@@ -540,6 +543,42 @@ export async function updateProcedure(
     });
   }
 
+  const now = new Date();
+  const isFirstPublish =
+    existing.status === 'draft' &&
+    targetStatus === 'published' &&
+    (existing.version ?? 1) === 1 &&
+    !existing.previousStatus;
+
+  const contentOrQuizChanged =
+    (input.titleEn !== undefined && input.titleEn !== existing.titleEn) ||
+    (input.titleEs !== undefined && input.titleEs !== existing.titleEs) ||
+    (input.purposeEn !== undefined && input.purposeEn !== existing.purposeEn) ||
+    (input.purposeEs !== undefined && input.purposeEs !== existing.purposeEs) ||
+    (input.quizId !== undefined && input.quizId !== existing.quizId) ||
+    (bodyEn !== undefined &&
+      JSON.stringify(bodyEn) !== JSON.stringify(existing.blocksEn)) ||
+    (bodyEs !== undefined &&
+      JSON.stringify(bodyEs) !== JSON.stringify(existing.blocksEs));
+
+  if (
+    existing.status === 'published' &&
+    (input.createNewVersion === true || contentOrQuizChanged) &&
+    !input.changeSummaryEn?.trim() &&
+    !input.changeSummaryEs?.trim()
+  ) {
+    throw Object.assign(
+      new ApiError(
+        'Add a short change summary before publishing procedure updates',
+        400,
+      ),
+      { errorCode: 'PROCEDURE_CHANGE_SUMMARY_REQUIRED' },
+    );
+  }
+
+  const shouldBumpUpdatedAt =
+    isFirstPublish || input.createNewVersion === true || contentOrQuizChanged;
+
   await db
     .update(procedures)
     .set({
@@ -591,7 +630,8 @@ export async function updateProcedure(
       }),
       ...(bodyEn !== undefined && { blocksEn: bodyEn }),
       ...(bodyEs !== undefined && { blocksEs: bodyEs }),
-      updatedAt: new Date(),
+      ...(isFirstPublish && { createdAt: now }),
+      ...(shouldBumpUpdatedAt && { updatedAt: now }),
     })
     .where(eq(procedures.id, id));
 
@@ -785,8 +825,34 @@ export async function listProcedures(
       // Active promo dishes are visible kitchen-wide for all staff
       conditions.push(sql`${procedures.isPromo} = true`);
     } else {
-      // Employees can see procedures assigned to them or their stations.
-      const visibilityMatches: SQL[] = [userMatch];
+      // Employees can see procedures assigned to them or their stations,
+      // as well as procedures unlocked by completing an assigned course
+      // (even if the procedure's stations don't match the employee's stations).
+      const completedCourseProcedureMatch = sql`EXISTS (
+        SELECT 1 FROM training_chapters tc
+        JOIN training_course_assignments tca ON tca.course_id = tc.course_id
+        WHERE tca.employee_id = ${empId}::uuid
+          AND tca.course_completed_at IS NOT NULL
+          AND (
+            tc.procedure_id = ${procedures.id}
+            OR (
+              ${procedures.rootProcedureId} IS NOT NULL
+              AND tc.procedure_id = ${procedures.rootProcedureId}
+            )
+            OR EXISTS (
+              SELECT 1 FROM jsonb_array_elements(tc.blocks) AS blk
+              WHERE blk->>'kind' = 'linked_procedures'
+                AND (
+                  blk->'procedureIds' ? ${procedures.id}::text
+                  OR (${procedures.rootProcedureId} IS NOT NULL AND blk->'procedureIds' ? ${procedures.rootProcedureId}::text)
+                )
+            )
+          )
+      )`;
+      const visibilityMatches: SQL[] = [
+        userMatch,
+        completedCourseProcedureMatch,
+      ];
       // Active published promo dishes are featured kitchen-wide for staff
       visibilityMatches.push(sql`${procedures.isPromo} = true`);
       if (stationMatch) {
@@ -1095,7 +1161,6 @@ export async function archiveProcedure(
     });
   }
 
-  const now = new Date();
   await db
     .update(procedures)
     .set({
@@ -1154,7 +1219,6 @@ export async function unarchiveProcedure(
   const restoreStatus: ProcedureStatus =
     (existing.proc.previousStatus as ProcedureStatus) ?? 'draft';
 
-  const now = new Date();
   await db
     .update(procedures)
     .set({
@@ -1209,7 +1273,6 @@ export async function updateProcedureStations(
     .where(eq(procedures.id, id))
     .limit(1);
 
-  const now = new Date();
   await db
     .update(procedures)
     .set({ stationIds: ids.length > 0 ? ids : null, updatedAt: now })
@@ -1288,7 +1351,6 @@ export async function updateProcedurePromo(
     await assertValidAssignedEmployees(input.assignUsers);
   }
 
-  const now = new Date();
   await db
     .update(procedures)
     .set({
@@ -1309,7 +1371,6 @@ export async function updateProcedurePromo(
       ...(input.stationIds !== undefined && {
         stationIds: input.stationIds.length > 0 ? input.stationIds : null,
       }),
-      updatedAt: now,
     })
     .where(eq(procedures.id, id));
 
@@ -1394,9 +1455,15 @@ export async function publishProcedure(
   });
 
   const now = new Date();
+  const isFirstPublish =
+    (existing.proc.version ?? 1) === 1 && !existing.proc.previousStatus;
   await db
     .update(procedures)
-    .set({ status: 'published', updatedAt: now })
+    .set({
+      status: 'published',
+      ...(isFirstPublish && { createdAt: now }),
+      updatedAt: now,
+    })
     .where(eq(procedures.id, id));
 
   await recordAudit({

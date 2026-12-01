@@ -75,7 +75,7 @@ coursesRoute.get(
 coursesRoute.get(
   '/:id/versions',
   requireAuth,
-  requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireRoles(['super_admin', 'manager', 'supervisor', 'employee']),
   getCourseVersions,
 );
 coursesRoute.get('/:id', requireAuth, getCourse);

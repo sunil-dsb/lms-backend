@@ -6,6 +6,7 @@ import {
   desc,
   eq,
   inArray,
+  isNotNull,
   isNull,
   notInArray,
   or,
@@ -120,6 +121,7 @@ function chapterDisplayData(chapter: CourseWithChapters['chapters'][number]) {
     procedureId: chapter.procedureId,
     quizId: chapter.quizId,
     minCorrectAnswers: chapter.minCorrectAnswers,
+    updatedAt: chapter.updatedAt.toISOString(),
     quiz: safeQuiz,
     hasQuiz: (safeQuiz?.questionCount ?? 0) > 0,
     quizQuestionsCount: safeQuiz?.questionCount ?? 0,
@@ -154,6 +156,7 @@ type EmployeeTrainingRow = {
   assignedAt: Date;
   currentChapterId: string | null;
   courseCompletedAt: Date | null;
+  reassignedAt: Date | null;
   overrideUntil?: Date | null;
   overriddenBy?: string | null;
   overriddenAt?: Date | null;
@@ -165,6 +168,19 @@ type EmployeeTrainingRow = {
 
 /** Lists only the authenticated employee's assigned training courses. */
 export async function listEmployeeTraining(employeeId: string) {
+  // Clean up assignments marked for a forced rewatch by an older update flow.
+  // A content notice must not turn a completed course back into pending work.
+  await db
+    .update(trainingCourseAssignments)
+    .set({ needsRetake: false })
+    .where(
+      and(
+        eq(trainingCourseAssignments.employeeId, employeeId),
+        eq(trainingCourseAssignments.needsRetake, true),
+        isNotNull(trainingCourseAssignments.courseCompletedAt),
+      ),
+    );
+
   let assignments: EmployeeTrainingRow[];
   try {
     assignments = await db
@@ -186,6 +202,7 @@ export async function listEmployeeTraining(employeeId: string) {
         assignedAt: trainingCourseAssignments.assignedAt,
         currentChapterId: trainingCourseAssignments.currentChapterId,
         courseCompletedAt: trainingCourseAssignments.courseCompletedAt,
+        reassignedAt: trainingCourseAssignments.reassignedAt,
         overrideUntil: trainingCourseAssignments.overrideUntil,
         overriddenBy: trainingCourseAssignments.overriddenBy,
         overriddenAt: trainingCourseAssignments.overriddenAt,
@@ -230,6 +247,7 @@ export async function listEmployeeTraining(employeeId: string) {
         assignedAt: trainingCourseAssignments.assignedAt,
         currentChapterId: trainingCourseAssignments.currentChapterId,
         courseCompletedAt: trainingCourseAssignments.courseCompletedAt,
+        reassignedAt: trainingCourseAssignments.reassignedAt,
         currentChapterNumber: trainingChapters.number,
         currentChapterTitleEn: trainingChapters.titleEn,
         currentChapterTitleEs: trainingChapters.titleEs,
@@ -314,6 +332,7 @@ export async function listEmployeeTraining(employeeId: string) {
         ? Math.round((completedChapterCount / chapterCount) * 100)
         : 0,
       status,
+      reassignedAt: assignment.reassignedAt?.toISOString() ?? null,
       overrideUntil: assignment.overrideUntil
         ? assignment.overrideUntil.toISOString()
         : null,
@@ -581,9 +600,8 @@ export interface CourseLockInfo {
 }
 
 /**
- * Returns a Map of procedureId/slug -> CourseLockInfo for all procedures
- * attached to published courses assigned to this employee that are either
- * incomplete (courseCompletedAt IS NULL) or require retake (needsRetake === true).
+ * Returns a Map of procedureId/slug -> CourseLockInfo for procedures attached
+ * to published courses this employee has not completed.
  */
 export async function getEmployeeCourseLockedProcedures(
   employeeId: string,
@@ -609,10 +627,7 @@ export async function getEmployeeCourseLockedProcedures(
       and(
         eq(trainingCourseAssignments.employeeId, employeeId),
         eq(trainingCourses.status, 'published'),
-        or(
-          isNull(trainingCourseAssignments.courseCompletedAt),
-          eq(trainingCourseAssignments.needsRetake, true),
-        ),
+        isNull(trainingCourseAssignments.courseCompletedAt),
       ),
     );
 
@@ -854,13 +869,36 @@ export async function syncEmployeeCourses(
     return 0;
   }
 
-  const defaultDue = new Date();
-  defaultDue.setDate(defaultDue.getDate() + 7);
-  const dueDateStr = defaultDue.toISOString().slice(0, 10);
-
   let newlyAssignedCount = 0;
 
   for (const course of coursesToAssign) {
+    const [durationSource] = await runner
+      .select({
+        dueDate: trainingCourseAssignments.dueDate,
+        assignedAt: trainingCourseAssignments.assignedAt,
+      })
+      .from(trainingCourseAssignments)
+      .where(eq(trainingCourseAssignments.courseId, course.id))
+      .orderBy(desc(trainingCourseAssignments.assignedAt))
+      .limit(1);
+    const dueDays = durationSource
+      ? Math.max(
+          1,
+          Math.round(
+            (new Date(`${durationSource.dueDate}T00:00:00Z`).getTime() -
+              Date.UTC(
+                durationSource.assignedAt.getUTCFullYear(),
+                durationSource.assignedAt.getUTCMonth(),
+                durationSource.assignedAt.getUTCDate(),
+              )) /
+              86400000,
+          ),
+        )
+      : 7;
+    const dueDate = new Date();
+    dueDate.setUTCDate(dueDate.getUTCDate() + dueDays);
+    const dueDateStr = dueDate.toISOString().slice(0, 10);
+
     const [firstChapter] = await runner
       .select({ id: trainingChapters.id })
       .from(trainingChapters)
@@ -1013,12 +1051,21 @@ export async function getEmployeeTrainingCourse(
     });
   }
 
+  if (assignment.needsRetake && assignment.courseCompletedAt) {
+    await db
+      .update(trainingCourseAssignments)
+      .set({ needsRetake: false })
+      .where(eq(trainingCourseAssignments.id, assignment.id));
+    assignment.needsRetake = false;
+  }
+
   const course = await getCourseById(courseId);
   if (course.status !== 'published') {
     throw new ApiError('Course not found', 404, true, '', {
       code: 'COURSE_NOT_FOUND',
     });
   }
+
   const chapters = course.chapters.map(chapterDisplayData);
   const effectiveCurrentChapterId =
     assignment.currentChapterId ??
@@ -1069,6 +1116,7 @@ export async function getEmployeeTrainingCourse(
       status: detailStatus,
       needsRetake: assignment.needsRetake ?? false,
       completedVersion: assignment.completedVersion ?? null,
+      reassignedAt: assignment.reassignedAt?.toISOString() ?? null,
     },
     course: {
       id: course.id,
@@ -1095,6 +1143,7 @@ export async function assignCourse(
     locationIds?: string[] | undefined;
     jobIds?: string[] | undefined;
     dueDate: string;
+    dueDays?: number | undefined;
     isRequired?: boolean | undefined;
     mode?: 'add' | 'replace' | undefined;
   },
@@ -1166,6 +1215,24 @@ export async function assignCourse(
     }
 
     const firstChapter = chapters[0];
+    const today = new Date();
+    const dueDate = new Date(today);
+    const dueDays =
+      input.dueDays ??
+      Math.max(
+        1,
+        Math.ceil(
+          (new Date(`${input.dueDate}T00:00:00Z`).getTime() -
+            Date.UTC(
+              today.getUTCFullYear(),
+              today.getUTCMonth(),
+              today.getUTCDate(),
+            )) /
+            86400000,
+        ),
+      );
+    dueDate.setUTCDate(dueDate.getUTCDate() + dueDays);
+    const assignmentDueDate = dueDate.toISOString().slice(0, 10);
 
     // Combine explicitly provided employeeIds with employees matching stationIds, jobIds, and/or locationIds
     let targetEmployeeIds = Array.from(new Set(input.employeeIds || []));
@@ -1256,7 +1323,7 @@ export async function assignCourse(
             targetEmployeeIds.map((employeeId) => ({
               courseId,
               employeeId,
-              dueDate: input.dueDate,
+              dueDate: assignmentDueDate,
               isRequired: input.isRequired ?? false,
               currentChapterId: firstChapter?.id ?? null,
             })),
@@ -1267,7 +1334,8 @@ export async function assignCourse(
               trainingCourseAssignments.employeeId,
             ],
             set: {
-              dueDate: input.dueDate,
+              dueDate: assignmentDueDate,
+              assignedAt: today,
               isRequired: input.isRequired ?? false,
               currentChapterId: firstChapter?.id ?? null,
               courseCompletedAt: null,
@@ -1281,7 +1349,7 @@ export async function assignCourse(
           targetEmployeeIds.map((employeeId) => ({
             courseId,
             employeeId,
-            dueDate: input.dueDate,
+            dueDate: assignmentDueDate,
             isRequired: input.isRequired ?? false,
             currentChapterId: firstChapter?.id ?? null,
           })),
@@ -1347,7 +1415,8 @@ export async function assignCourse(
           from: null,
           to: targetEmployeeIds,
         },
-        dueDate: { from: null, to: input.dueDate },
+        dueDate: { from: null, to: assignmentDueDate },
+        dueDays: { from: null, to: dueDays },
         isRequired: { from: null, to: input.isRequired ?? false },
         mode: { from: null, to: input.mode ?? 'add' },
       },
@@ -1418,7 +1487,15 @@ export async function unassignCourse(
 
     await tx
       .update(trainingCourses)
-      .set({ assignUsers: nextUsers, updatedAt: new Date() })
+      .set({
+        assignUsers: nextUsers,
+        ...(nextUsers.length === 0 && {
+          stationIds: [],
+          locationIds: [],
+          jobIds: [],
+        }),
+        updatedAt: new Date(),
+      })
       .where(eq(trainingCourses.id, courseId));
 
     logger.info(
@@ -1974,18 +2051,49 @@ export async function checkCourseAssignmentReadiness(
     return { hasMismatches: false, warnings: [] };
   }
 
-  // 1. Fetch all procedures attached to this course's chapters
+  // 1. Fetch all chapters for this course and collect procedure IDs from both
+  //    trainingChapters.procedureId and linked_procedures blocks
+  const chapters = await db
+    .select({
+      procedureId: trainingChapters.procedureId,
+      blocks: trainingChapters.blocks,
+    })
+    .from(trainingChapters)
+    .where(eq(trainingChapters.courseId, courseId));
+
+  const procIds = new Set<string>();
+  for (const ch of chapters) {
+    if (ch.procedureId) procIds.add(ch.procedureId);
+    const blocks = Array.isArray(ch.blocks) ? ch.blocks : [];
+    for (const b of blocks) {
+      if (
+        b &&
+        typeof b === 'object' &&
+        'kind' in b &&
+        b.kind === 'linked_procedures' &&
+        'procedureIds' in b &&
+        Array.isArray(b.procedureIds)
+      ) {
+        for (const pid of b.procedureIds) {
+          if (typeof pid === 'string' && pid.length > 0) procIds.add(pid);
+        }
+      }
+    }
+  }
+
+  if (procIds.size === 0) {
+    return { hasMismatches: false, warnings: [] };
+  }
+
   const linkedProcedures = await db
     .select({
-      chapterNumber: trainingChapters.number,
       procedureId: procedures.id,
       titleEn: procedures.titleEn,
       stationIds: procedures.stationIds,
       showInListing: procedures.showInListing,
     })
-    .from(trainingChapters)
-    .innerJoin(procedures, eq(trainingChapters.procedureId, procedures.id))
-    .where(eq(trainingChapters.courseId, courseId));
+    .from(procedures)
+    .where(inArray(procedures.id, Array.from(procIds)));
 
   if (linkedProcedures.length === 0) {
     return { hasMismatches: false, warnings: [] };

@@ -117,6 +117,7 @@ export const assignCourseInputSchema = z.object({
   locationIds: z.array(z.string().uuid()).optional(),
   jobIds: z.array(z.string().uuid()).optional(),
   isRequired: z.boolean().default(false),
+  dueDays: z.number().int().min(1).optional(),
   dueDate: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date format (YYYY-MM-DD)')
