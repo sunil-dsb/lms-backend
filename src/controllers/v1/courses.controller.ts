@@ -553,7 +553,6 @@ export const exportTrainingProgress = catchAsync(
       'overdue',
       'not_started',
       'due_soon',
-      'restricted',
     ] as const;
     if (
       rawStatus !== undefined &&
@@ -613,7 +612,6 @@ export const getTrainingProgress = catchAsync(
       'overdue',
       'not_started',
       'due_soon',
-      'restricted',
     ] as const;
     if (
       rawStatus !== undefined &&

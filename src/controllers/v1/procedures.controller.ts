@@ -17,11 +17,6 @@ import {
 import catchAsync from '../../shared/utils/catchAsync.ts';
 import { uuidIdParam } from '../../shared/common.validation.ts';
 import { z } from 'zod';
-import {
-  assertEmployeeHasCompletedRequiredTraining,
-  isProcedureInEmployeeRequiredCourse,
-  getEmployeeCourseLockedProcedures,
-} from '../../services/courses/course-assignments.service.ts';
 
 const updateStationsSchema = z.object({
   stationIds: z.array(z.string().uuid()).nullable().optional(),
@@ -142,13 +137,6 @@ export const getAssignedProcedures = catchAsync(
     const isAdmin =
       Boolean(req.isSuperAdmin) || req.employee?.role === 'manager';
 
-    const lockedMap =
-      !isAdmin && req.employee?.id
-        ? await getEmployeeCourseLockedProcedures(req.employee.id)
-        : new Map();
-
-    const excludedIds = Array.from(lockedMap.keys());
-
     const paginatedResult = await proceduresService.listProcedures(
       {
         status: 'published',
@@ -160,23 +148,14 @@ export const getAssignedProcedures = catchAsync(
         isPromo,
         categoryIds: categoryId ? [categoryId] : undefined,
         search,
-        excludedProcedureIds: excludedIds.length > 0 ? excludedIds : undefined,
       },
       page,
       limit,
     );
 
-    // Option B: Completely hide procedures that are locked by incomplete or retake-required courses
-    const items = paginatedResult.items.filter((p) => {
-      if (lockedMap.has(p.id) || lockedMap.has(p.slug)) {
-        return false;
-      }
-      return true;
-    });
-
     res.status(200).json(
       ApiResponse.success('Assigned procedures retrieved successfully', {
-        procedures: items,
+        procedures: paginatedResult.items,
         meta: paginatedResult.meta,
       }),
     );
@@ -306,27 +285,6 @@ export const getProcedure = catchAsync(
       });
     }
 
-    if (
-      !req.isSuperAdmin &&
-      req.employee?.role !== 'manager' &&
-      req.employee?.id
-    ) {
-      const courseId =
-        typeof req.query.trainingCourseId === 'string'
-          ? req.query.trainingCourseId
-          : undefined;
-      const isRequiredCourseProcedure = courseId
-        ? await isProcedureInEmployeeRequiredCourse(
-            req.employee.id,
-            courseId,
-            slug,
-          )
-        : false;
-      if (!isRequiredCourseProcedure) {
-        await assertEmployeeHasCompletedRequiredTraining(req.employee.id);
-      }
-    }
-
     const procedure = await proceduresService.getProcedureBySlug(slug, {
       role: req.isSuperAdmin
         ? 'super_admin'
@@ -343,39 +301,6 @@ export const getProcedure = catchAsync(
       });
     }
 
-    if (
-      !req.isSuperAdmin &&
-      req.employee?.role !== 'manager' &&
-      req.employee?.id
-    ) {
-      const courseId =
-        typeof req.query.trainingCourseId === 'string'
-          ? req.query.trainingCourseId
-          : undefined;
-      const lockedMap = await getEmployeeCourseLockedProcedures(
-        req.employee.id,
-      );
-      const lockInfo = lockedMap.get(procedure.id) || lockedMap.get(slug);
-      if (lockInfo) {
-        if (!courseId || courseId !== lockInfo.courseId) {
-          throw new ApiError(
-            `This procedure is locked until you complete the assigned course: ${lockInfo.courseTitleEn}`,
-            403,
-            true,
-            '',
-            {
-              code: 'PROCEDURE_LOCKED_BY_COURSE',
-              details: {
-                courseId: lockInfo.courseId,
-                courseTitleEn: lockInfo.courseTitleEn,
-                courseTitleEs: lockInfo.courseTitleEs,
-                needsRetake: lockInfo.needsRetake,
-              },
-            },
-          );
-        }
-      }
-    }
     res
       .status(200)
       .json(

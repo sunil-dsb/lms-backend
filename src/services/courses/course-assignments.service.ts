@@ -7,9 +7,7 @@ import {
   eq,
   inArray,
   isNotNull,
-  isNull,
   notInArray,
-  or,
   sql,
 } from 'drizzle-orm';
 import { db, type Tx } from '../../db/client.ts';
@@ -18,7 +16,6 @@ import {
   trainingChapters,
   trainingCourseAssignments,
   trainingCourses,
-  procedures,
   quiz,
   type AuditChanges,
   type EmployeeStatus,
@@ -353,18 +350,6 @@ export interface EmployeeRequiredTrainingStatus {
   isOverridden: boolean;
   overrideUntil: string | null;
   overrideReason: string | null;
-  /**
-   * Employee-side locks (procedures, home blocks, non-required courses) are
-   * active: some incomplete required course is past its due date and has no
-   * active override. Being assigned is never enough on its own.
-   */
-  isRestricted: boolean;
-  /**
-   * First moment locks activate — midnight after the earliest incomplete
-   * due date (ISO); null when nothing is incomplete. Carried in the payload
-   * so the employee UI can show "locks on <date>" without another API change.
-   */
-  restrictAt: string | null;
 }
 
 /** Required courses are the published, required courses assigned to this employee. */
@@ -432,19 +417,15 @@ export async function getEmployeeRequiredTrainingStatus(
     requiredAssignments.length > 0 &&
     completedCount === requiredAssignments.length;
 
-  const incompleteAssignments = requiredAssignments.filter(
-    (assignment) => assignment.courseCompletedAt === null,
-  );
-
   const now = new Date();
   const hasActiveOverride = (a: { overrideUntil?: Date | null }): boolean =>
     Boolean(a.overrideUntil && new Date(a.overrideUntil) > now);
-  const activeOverrides = incompleteAssignments.filter(hasActiveOverride);
+  const activeOverrides = requiredAssignments.filter(
+    (assignment) =>
+      assignment.courseCompletedAt === null && hasActiveOverride(assignment),
+  );
 
-  const isOverridden =
-    !isComplete &&
-    incompleteAssignments.length > 0 &&
-    activeOverrides.length === incompleteAssignments.length;
+  const isOverridden = !isComplete && activeOverrides.length > 0;
 
   const overrideUntil = isOverridden
     ? (activeOverrides
@@ -457,37 +438,6 @@ export async function getEmployeeRequiredTrainingStatus(
     ? (activeOverrides[0]?.overrideReason ?? null)
     : null;
 
-  // Restrictions begin only AFTER the due date: on the due date itself the
-  // employee still has full access, and being assigned alone never takes
-  // access away. dueDate is 'YYYY-MM-DD'; compare local midnights like the
-  // rest of the due-date code does.
-  const todayStart = new Date();
-  todayStart.setHours(0, 0, 0, 0);
-  const lockStartMs = (dueDate: string): number => {
-    const due = new Date(dueDate);
-    due.setHours(0, 0, 0, 0);
-    // The first restricted day is the day after the due date.
-    due.setDate(due.getDate() + 1);
-    return due.getTime();
-  };
-
-  // A course only blocks while past its due date AND without an active
-  // override — overrides are per-course, so the employee stays locked until
-  // every overdue course carries an active override.
-  const isRestricted = incompleteAssignments.some(
-    (a) =>
-      lockStartMs(a.dueDate) <= todayStart.getTime() && !hasActiveOverride(a),
-  );
-
-  // First moment locks activate (midnight after the earliest incomplete due
-  // date); null when nothing is incomplete.
-  const restrictAt =
-    incompleteAssignments.length > 0
-      ? new Date(
-          Math.min(...incompleteAssignments.map((a) => lockStartMs(a.dueDate))),
-        ).toISOString()
-      : null;
-
   return {
     requiredCount: requiredAssignments.length,
     completedCount,
@@ -495,269 +445,7 @@ export async function getEmployeeRequiredTrainingStatus(
     isOverridden,
     overrideUntil,
     overrideReason,
-    isRestricted,
-    restrictAt,
   };
-}
-
-/**
- * Blocks nonessential employee content only once restrictions are active:
- * an incomplete required course past its due date without an active
- * override. Before the due date passes the employee keeps full access.
- */
-export async function assertEmployeeHasCompletedRequiredTraining(
-  employeeId: string,
-): Promise<void> {
-  const requiredTraining = await getEmployeeRequiredTrainingStatus(employeeId);
-  if (!requiredTraining.isRestricted) return;
-
-  throw new ApiError(
-    'Complete required training before opening other LMS sections',
-    403,
-    true,
-    '',
-    {
-      code: 'COURSE_LOCKED_BY_REQUIRED_TRAINING',
-      details: requiredTraining,
-    },
-  );
-}
-
-/** Returns true when this procedure is included in a required course assigned
- *  to the employee. This lets them read course material before completing all
- *  required training without opening the procedure outside that course path. */
-export async function isProcedureInEmployeeRequiredCourse(
-  employeeId: string,
-  courseId: string,
-  procedureIdOrSlug: string,
-): Promise<boolean> {
-  if (
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      courseId,
-    )
-  ) {
-    return false;
-  }
-
-  const [assignment] = await db
-    .select({ isRequired: trainingCourseAssignments.isRequired })
-    .from(trainingCourseAssignments)
-    .innerJoin(
-      trainingCourses,
-      eq(trainingCourseAssignments.courseId, trainingCourses.id),
-    )
-    .where(
-      and(
-        eq(trainingCourseAssignments.courseId, courseId),
-        eq(trainingCourseAssignments.employeeId, employeeId),
-        eq(trainingCourses.status, 'published'),
-      ),
-    )
-    .limit(1);
-
-  if (!assignment?.isRequired) return false;
-
-  const isUuid =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      procedureIdOrSlug,
-    );
-  const procedureCondition = isUuid
-    ? or(
-        eq(procedures.id, procedureIdOrSlug),
-        eq(procedures.slug, procedureIdOrSlug),
-      )
-    : eq(procedures.slug, procedureIdOrSlug);
-  const [procedure] = await db
-    .select({ id: procedures.id })
-    .from(procedures)
-    .where(procedureCondition!)
-    .limit(1);
-
-  if (!procedure) return false;
-
-  const course = await getCourseById(courseId);
-  return course.chapters.some((chapter) => {
-    if (chapter.procedureId === procedure.id) return true;
-    const blocks = Array.isArray(chapter.blocks) ? chapter.blocks : [];
-    return blocks.some(
-      (block) =>
-        block &&
-        typeof block === 'object' &&
-        'kind' in block &&
-        block.kind === 'linked_procedures' &&
-        'procedureIds' in block &&
-        Array.isArray(block.procedureIds) &&
-        block.procedureIds.includes(procedure.id),
-    );
-  });
-}
-
-export interface CourseLockInfo {
-  courseId: string;
-  courseTitleEn: string;
-  courseTitleEs: string;
-  needsRetake?: boolean;
-}
-
-/**
- * Returns a Map of procedureId/slug -> CourseLockInfo for procedures attached
- * to published courses this employee has not completed.
- */
-export async function getEmployeeCourseLockedProcedures(
-  employeeId: string,
-): Promise<Map<string, CourseLockInfo>> {
-  const lockedProceduresMap = new Map<string, CourseLockInfo>();
-  if (!employeeId) return lockedProceduresMap;
-
-  // 1. Find all active course assignments for this employee that are NOT completed or require retake
-  const incompleteAssignments = await db
-    .select({
-      courseId: trainingCourseAssignments.courseId,
-      needsRetake: trainingCourseAssignments.needsRetake,
-      courseCompletedAt: trainingCourseAssignments.courseCompletedAt,
-      titleEn: trainingCourses.titleEn,
-      titleEs: trainingCourses.titleEs,
-    })
-    .from(trainingCourseAssignments)
-    .innerJoin(
-      trainingCourses,
-      eq(trainingCourseAssignments.courseId, trainingCourses.id),
-    )
-    .where(
-      and(
-        eq(trainingCourseAssignments.employeeId, employeeId),
-        eq(trainingCourses.status, 'published'),
-        isNull(trainingCourseAssignments.courseCompletedAt),
-      ),
-    );
-
-  if (incompleteAssignments.length === 0) return lockedProceduresMap;
-
-  const courseIds = incompleteAssignments.map((a) => a.courseId);
-  const courseInfoMap = new Map(
-    incompleteAssignments.map((a) => [
-      a.courseId,
-      {
-        courseId: a.courseId,
-        courseTitleEn: a.titleEn,
-        courseTitleEs: a.titleEs,
-        needsRetake: Boolean(a.needsRetake),
-      },
-    ]),
-  );
-
-  // 2. Fetch all chapters for these courses
-  const chapters = await db
-    .select({
-      courseId: trainingChapters.courseId,
-      procedureId: trainingChapters.procedureId,
-      blocks: trainingChapters.blocks,
-    })
-    .from(trainingChapters)
-    .where(inArray(trainingChapters.courseId, courseIds));
-
-  // 3. Collect all referenced procedure IDs
-  const rawProcedureIds = new Set<string>();
-  for (const chapter of chapters) {
-    if (chapter.procedureId) rawProcedureIds.add(chapter.procedureId);
-    const blocks = Array.isArray(chapter.blocks) ? chapter.blocks : [];
-    for (const block of blocks) {
-      if (
-        block &&
-        typeof block === 'object' &&
-        'kind' in block &&
-        block.kind === 'linked_procedures' &&
-        'procedureIds' in block &&
-        Array.isArray(block.procedureIds)
-      ) {
-        for (const pid of block.procedureIds) {
-          if (typeof pid === 'string' && pid.length > 0) {
-            rawProcedureIds.add(pid);
-          }
-        }
-      }
-    }
-  }
-
-  if (rawProcedureIds.size === 0) return lockedProceduresMap;
-
-  // 4. Resolve full procedure records (including rootProcedureId and slug) to handle versioning
-  const procs = await db
-    .select({
-      id: procedures.id,
-      rootProcedureId: procedures.rootProcedureId,
-      slug: procedures.slug,
-    })
-    .from(procedures)
-    .where(
-      or(
-        inArray(procedures.id, Array.from(rawProcedureIds)),
-        inArray(procedures.rootProcedureId, Array.from(rawProcedureIds)),
-      ),
-    );
-
-  for (const proc of procs) {
-    const matchingChapter = chapters.find((ch) => {
-      if (
-        ch.procedureId === proc.id ||
-        (proc.rootProcedureId && ch.procedureId === proc.rootProcedureId)
-      ) {
-        return true;
-      }
-      const blocks = Array.isArray(ch.blocks) ? ch.blocks : [];
-      return blocks.some(
-        (b) =>
-          b &&
-          typeof b === 'object' &&
-          'kind' in b &&
-          b.kind === 'linked_procedures' &&
-          'procedureIds' in b &&
-          Array.isArray(b.procedureIds) &&
-          (b.procedureIds.includes(proc.id) ||
-            (proc.rootProcedureId &&
-              b.procedureIds.includes(proc.rootProcedureId))),
-      );
-    });
-
-    if (matchingChapter) {
-      const info = courseInfoMap.get(matchingChapter.courseId);
-      if (info) {
-        lockedProceduresMap.set(proc.id, info);
-        lockedProceduresMap.set(proc.slug, info);
-        if (proc.rootProcedureId) {
-          lockedProceduresMap.set(proc.rootProcedureId, info);
-        }
-      }
-    }
-  }
-
-  // Also map rawProcedureIds directly in case any wasn't found in procs query
-  for (const chapter of chapters) {
-    const info = courseInfoMap.get(chapter.courseId);
-    if (!info) continue;
-    if (chapter.procedureId && !lockedProceduresMap.has(chapter.procedureId)) {
-      lockedProceduresMap.set(chapter.procedureId, info);
-    }
-    const blocks = Array.isArray(chapter.blocks) ? chapter.blocks : [];
-    for (const block of blocks) {
-      if (
-        block &&
-        typeof block === 'object' &&
-        'kind' in block &&
-        block.kind === 'linked_procedures' &&
-        'procedureIds' in block &&
-        Array.isArray(block.procedureIds)
-      ) {
-        for (const pid of block.procedureIds) {
-          if (typeof pid === 'string' && !lockedProceduresMap.has(pid)) {
-            lockedProceduresMap.set(pid, info);
-          }
-        }
-      }
-    }
-  }
-
-  return lockedProceduresMap;
 }
 
 /**
@@ -942,11 +630,7 @@ export async function syncEmployeeCourses(
 /** Backward-compatible alias for existing callers. */
 export const syncEmployeeStationCourses = syncEmployeeCourses;
 
-/** Employee list: every assignment stays visible. Non-required courses carry
- *  `locked: true` while restrictions are active (an incomplete required
- *  course past its due date), so the client can
- *  render them as locked blocks (like the Home and Procedures lock states) and
- *  the detail endpoint still refuses deep links (`assertEmployeeCanAccessTrainingCourse`). */
+/** Employee list: every assigned course remains accessible regardless of due date. */
 export async function listAvailableEmployeeTraining(employeeId: string) {
   // Whenever an employee opens dashboard or training, ensure any published courses
   // for their assigned stations are synced and assigned.
@@ -961,25 +645,13 @@ export async function listAvailableEmployeeTraining(employeeId: string) {
 
   const assignments = await listEmployeeTraining(employeeId);
   const requiredTraining = await getEmployeeRequiredTrainingStatus(employeeId);
-  // Cards lock only while restrictions are active — an assignment whose due
-  // date hasn't passed yet leaves everything open.
-  const restricted = requiredTraining.isRestricted;
-
   return {
-    assignments: assignments.map((assignment) => ({
-      ...assignment,
-      locked: !assignment.isRequired && restricted,
-    })),
-    requiredTraining: {
-      ...requiredTraining,
-      lockedCount: restricted
-        ? assignments.filter((assignment) => !assignment.isRequired).length
-        : 0,
-    },
+    assignments,
+    requiredTraining,
   };
 }
 
-/** Ensures the employee is assigned, the course is published, and the prerequisite gate is clear. */
+/** Ensures the employee is assigned to a published course. */
 export async function assertEmployeeCanAccessTrainingCourse(
   courseId: string,
   employeeId: string,
@@ -987,7 +659,6 @@ export async function assertEmployeeCanAccessTrainingCourse(
   const [courseAssignment] = await db
     .select({
       courseStatus: trainingCourses.status,
-      isRequired: trainingCourseAssignments.isRequired,
     })
     .from(trainingCourseAssignments)
     .innerJoin(
@@ -1007,23 +678,6 @@ export async function assertEmployeeCanAccessTrainingCourse(
     throw new ApiError('Course assignment not found', 404, true, '', {
       code: 'COURSE_ASSIGNMENT_NOT_FOUND',
     });
-  }
-
-  if (!courseAssignment.isRequired) {
-    const requiredTraining =
-      await getEmployeeRequiredTrainingStatus(employeeId);
-    if (requiredTraining.isRestricted) {
-      throw new ApiError(
-        'Complete required training before opening other courses',
-        403,
-        true,
-        '',
-        {
-          code: 'COURSE_LOCKED_BY_REQUIRED_TRAINING',
-          details: requiredTraining,
-        },
-      );
-    }
   }
 }
 

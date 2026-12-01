@@ -6,8 +6,6 @@ import {
   desc,
   eq,
   inArray,
-  isNull,
-  notInArray,
   sql,
   count,
   ilike,
@@ -81,11 +79,6 @@ export interface PublicProcedure {
   showInListing?: boolean;
   changeSummaryEn?: string | null;
   changeSummaryEs?: string | null;
-  isLocked?: boolean;
-  lockedCourseId?: string;
-  lockedCourseTitleEn?: string;
-  lockedCourseTitleEs?: string;
-  lockedReason?: string;
   bodyEn?: ProcedureBody;
   bodyEs?: ProcedureBody;
   createdBy: string | null;
@@ -508,8 +501,34 @@ export async function updateProcedure(
     }
   }
 
-  // If creating a new version, snapshot the existing version into an archived row first
-  // so every version is preserved as its own DB entry!
+  const contentOrQuizChanged =
+    (input.titleEn !== undefined && input.titleEn !== existing.titleEn) ||
+    (input.titleEs !== undefined && input.titleEs !== existing.titleEs) ||
+    (input.purposeEn !== undefined && input.purposeEn !== existing.purposeEn) ||
+    (input.purposeEs !== undefined && input.purposeEs !== existing.purposeEs) ||
+    (input.quizId !== undefined && input.quizId !== existing.quizId) ||
+    (bodyEn !== undefined &&
+      JSON.stringify(bodyEn) !== JSON.stringify(existing.blocksEn)) ||
+    (bodyEs !== undefined &&
+      JSON.stringify(bodyEs) !== JSON.stringify(existing.blocksEs));
+
+  if (
+    existing.status === 'published' &&
+    input.createNewVersion === true &&
+    !input.changeSummaryEn?.trim() &&
+    !input.changeSummaryEs?.trim()
+  ) {
+    throw Object.assign(
+      new ApiError(
+        'Add a short change summary before publishing procedure updates',
+        400,
+      ),
+      { errorCode: 'PROCEDURE_CHANGE_SUMMARY_REQUIRED' },
+    );
+  }
+
+  // Validate first so a rejected version update cannot leave an archive row
+  // behind without publishing the updated procedure.
   const rootId = existing.rootProcedureId ?? existing.id;
   if (input.createNewVersion === true) {
     const archiveSlug = `${existing.slug}-v${existing.version ?? 1}-${crypto.randomUUID().slice(0, 6)}`;
@@ -549,32 +568,6 @@ export async function updateProcedure(
     targetStatus === 'published' &&
     (existing.version ?? 1) === 1 &&
     !existing.previousStatus;
-
-  const contentOrQuizChanged =
-    (input.titleEn !== undefined && input.titleEn !== existing.titleEn) ||
-    (input.titleEs !== undefined && input.titleEs !== existing.titleEs) ||
-    (input.purposeEn !== undefined && input.purposeEn !== existing.purposeEn) ||
-    (input.purposeEs !== undefined && input.purposeEs !== existing.purposeEs) ||
-    (input.quizId !== undefined && input.quizId !== existing.quizId) ||
-    (bodyEn !== undefined &&
-      JSON.stringify(bodyEn) !== JSON.stringify(existing.blocksEn)) ||
-    (bodyEs !== undefined &&
-      JSON.stringify(bodyEs) !== JSON.stringify(existing.blocksEs));
-
-  if (
-    existing.status === 'published' &&
-    (input.createNewVersion === true || contentOrQuizChanged) &&
-    !input.changeSummaryEn?.trim() &&
-    !input.changeSummaryEs?.trim()
-  ) {
-    throw Object.assign(
-      new ApiError(
-        'Add a short change summary before publishing procedure updates',
-        400,
-      ),
-      { errorCode: 'PROCEDURE_CHANGE_SUMMARY_REQUIRED' },
-    );
-  }
 
   const shouldBumpUpdatedAt =
     isFirstPublish || input.createNewVersion === true || contentOrQuizChanged;
@@ -768,7 +761,6 @@ export async function listProcedures(
     search?: string | undefined;
     includeBody?: boolean | undefined;
     showInListing?: boolean | undefined;
-    excludedProcedureIds?: string[] | undefined;
   } = {},
   page: number = 1,
   limit: number = 10,
@@ -809,24 +801,14 @@ export async function listProcedures(
         )}]`
       : undefined;
 
-    // Gating check: if show_in_listing is false, only show if the employee has completed
-    // the course chapter where this procedure is attached.
-    const gatedUnlockMatch = sql`(${procedures.showInListing} = true OR EXISTS (
-      SELECT 1 FROM training_chapters tc
-      JOIN training_course_assignments tca ON tca.course_id = tc.course_id
-      WHERE tc.procedure_id = ${procedures.id}
-        AND tca.employee_id = ${empId}::uuid
-        AND tca.course_completed_at IS NOT NULL
-    ))`;
-
     if (filter.scope === 'mine') {
-      conditions.push(and(userMatch, gatedUnlockMatch)!);
+      conditions.push(userMatch);
     } else if (filter.scope === 'promos') {
       // Active promo dishes are visible kitchen-wide for all staff
       conditions.push(sql`${procedures.isPromo} = true`);
     } else {
       // Employees can see procedures assigned to them or their stations,
-      // as well as procedures unlocked by completing an assigned course
+      // as well as procedures referenced by completed assigned courses
       // (even if the procedure's stations don't match the employee's stations).
       const completedCourseProcedureMatch = sql`EXISTS (
         SELECT 1 FROM training_chapters tc
@@ -864,7 +846,7 @@ export async function listProcedures(
       const kitchenWideMatch = sql`${procedures.isPromo} = false AND coalesce(array_length(${procedures.stationIds}, 1), 0) = 0`;
       visibilityMatches.push(kitchenWideMatch);
 
-      conditions.push(and(or(...visibilityMatches)!, gatedUnlockMatch)!);
+      conditions.push(or(...visibilityMatches)!);
     }
   } else if (filter.stationIds && filter.stationIds.length > 0) {
     conditions.push(
@@ -901,24 +883,6 @@ export async function listProcedures(
   // Filter out archived version snapshots (showInListing=false) when explicitly requested
   if (filter.showInListing === true) {
     conditions.push(eq(procedures.showInListing, true));
-  }
-
-  // Option B: Completely hide procedures locked by incomplete or retake-required courses
-  if (filter.excludedProcedureIds && filter.excludedProcedureIds.length > 0) {
-    const validUuids = filter.excludedProcedureIds.filter((id) =>
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-        id,
-      ),
-    );
-    if (validUuids.length > 0) {
-      conditions.push(notInArray(procedures.id, validUuids));
-      conditions.push(
-        or(
-          isNull(procedures.rootProcedureId),
-          notInArray(procedures.rootProcedureId, validUuids),
-        )!,
-      );
-    }
   }
 
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
@@ -1440,6 +1404,20 @@ export async function publishProcedure(
         409,
       ),
       { errorCode: 'ARCHIVED' },
+    );
+  }
+
+  if (
+    (existing.proc.version ?? 1) > 1 &&
+    !existing.proc.changeSummaryEn?.trim() &&
+    !existing.proc.changeSummaryEs?.trim()
+  ) {
+    throw Object.assign(
+      new ApiError(
+        'Add a short change summary before publishing procedure updates',
+        400,
+      ),
+      { errorCode: 'PROCEDURE_CHANGE_SUMMARY_REQUIRED' },
     );
   }
 
