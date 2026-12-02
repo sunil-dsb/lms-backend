@@ -5,6 +5,7 @@ import {
   and,
   desc,
   eq,
+  gt,
   inArray,
   sql,
   count,
@@ -17,7 +18,13 @@ import {
   type PaginatedResult,
 } from '../../shared/utils/pagination.ts';
 import { db } from '../../db/client.ts';
-import { procedures, quiz, type ProcedureStatus } from '../../db/index.ts';
+import {
+  procedures,
+  procedureReviews,
+  procedureRevisionHistory,
+  quiz,
+  type ProcedureStatus,
+} from '../../db/index.ts';
 
 import { logger } from '../../config/logger.ts';
 import {
@@ -75,10 +82,14 @@ export interface PublicProcedure {
   status: ProcedureStatus;
   previousStatus: ProcedureStatus | null;
   version?: number;
+  contentRevision: number;
+  hasUnreviewedChanges?: boolean;
   rootProcedureId?: string | null;
   showInListing?: boolean;
   changeSummaryEn?: string | null;
   changeSummaryEs?: string | null;
+  previousBodyEn?: ProcedureBody | null;
+  previousBodyEs?: ProcedureBody | null;
   bodyEn?: ProcedureBody;
   bodyEs?: ProcedureBody;
   createdBy: string | null;
@@ -137,6 +148,7 @@ export function publicProcedure(
     status: p.status,
     previousStatus: (p.previousStatus as ProcedureStatus) ?? null,
     version: p.version ?? 1,
+    contentRevision: p.contentRevision ?? 1,
     rootProcedureId: p.rootProcedureId ?? null,
     showInListing: p.showInListing ?? true,
     changeSummaryEn: p.changeSummaryEn ?? null,
@@ -149,6 +161,12 @@ export function publicProcedure(
   if (options.includeBody) {
     result.bodyEn = parseStoredBody(p.blocksEn, `${p.id}/blocksEn`);
     result.bodyEs = parseStoredBody(p.blocksEs, `${p.id}/blocksEs`);
+    result.previousBodyEn = p.previousBlocksEn
+      ? parseStoredBody(p.previousBlocksEn, `${p.id}/previousBlocksEn`)
+      : null;
+    result.previousBodyEs = p.previousBlocksEs
+      ? parseStoredBody(p.previousBlocksEs, `${p.id}/previousBlocksEs`)
+      : null;
   }
 
   return result;
@@ -506,7 +524,15 @@ export async function updateProcedure(
     (input.titleEs !== undefined && input.titleEs !== existing.titleEs) ||
     (input.purposeEn !== undefined && input.purposeEn !== existing.purposeEn) ||
     (input.purposeEs !== undefined && input.purposeEs !== existing.purposeEs) ||
+    (input.procedureImage !== undefined &&
+      input.procedureImage !== existing.procedureImage) ||
     (input.quizId !== undefined && input.quizId !== existing.quizId) ||
+    (bodyEn !== undefined &&
+      JSON.stringify(bodyEn) !== JSON.stringify(existing.blocksEn)) ||
+    (bodyEs !== undefined &&
+      JSON.stringify(bodyEs) !== JSON.stringify(existing.blocksEs));
+
+  const procedureBodyChanged =
     (bodyEn !== undefined &&
       JSON.stringify(bodyEn) !== JSON.stringify(existing.blocksEn)) ||
     (bodyEs !== undefined &&
@@ -572,61 +598,86 @@ export async function updateProcedure(
   const shouldBumpUpdatedAt =
     isFirstPublish || input.createNewVersion === true || contentOrQuizChanged;
 
-  await db
-    .update(procedures)
-    .set({
-      ...(input.titleEn !== undefined && { titleEn: input.titleEn }),
-      ...(input.titleEs !== undefined && { titleEs: input.titleEs }),
-      ...(input.purposeEn !== undefined && { purposeEn: input.purposeEn }),
-      ...(input.purposeEs !== undefined && { purposeEs: input.purposeEs }),
-      ...(input.subcategoryId !== undefined && {
-        subcategoryId: input.subcategoryId,
-      }),
-      ...(input.stationIds !== undefined && { stationIds: input.stationIds }),
-      ...(input.quizId !== undefined && { quizId: input.quizId }),
-      ...(input.procedureImage !== undefined && {
-        procedureImage: input.procedureImage,
-      }),
-      ...(input.assignUsers !== undefined && {
-        assignUsers: input.assignUsers,
-      }),
-      ...(input.isPromo !== undefined && { isPromo: input.isPromo }),
-      ...(input.promoExpiresAt !== undefined && {
-        promoExpiresAt: input.promoExpiresAt
-          ? new Date(input.promoExpiresAt)
-          : null,
-      }),
-      ...(input.promoAudience !== undefined && {
-        promoAudience: input.promoAudience,
-      }),
-      ...(input.promoStartsAt !== undefined && {
-        promoStartsAt: input.promoStartsAt
-          ? new Date(input.promoStartsAt)
-          : null,
-      }),
-      ...(input.status !== undefined && {
-        status: input.status,
-        previousStatus: null,
-      }),
-      ...(input.createNewVersion === true && {
-        version: (existing.version ?? 1) + 1,
-        rootProcedureId: rootId,
-      }),
-      ...(input.showInListing !== undefined && {
-        showInListing: input.showInListing,
-      }),
-      ...(input.changeSummaryEn !== undefined && {
-        changeSummaryEn: input.changeSummaryEn,
-      }),
-      ...(input.changeSummaryEs !== undefined && {
-        changeSummaryEs: input.changeSummaryEs,
-      }),
-      ...(bodyEn !== undefined && { blocksEn: bodyEn }),
-      ...(bodyEs !== undefined && { blocksEs: bodyEs }),
-      ...(isFirstPublish && { createdAt: now }),
-      ...(shouldBumpUpdatedAt && { updatedAt: now }),
-    })
-    .where(eq(procedures.id, id));
+  const procedureUpdate = {
+    ...(input.titleEn !== undefined && { titleEn: input.titleEn }),
+    ...(input.titleEs !== undefined && { titleEs: input.titleEs }),
+    ...(input.purposeEn !== undefined && { purposeEn: input.purposeEn }),
+    ...(input.purposeEs !== undefined && { purposeEs: input.purposeEs }),
+    ...(input.subcategoryId !== undefined && {
+      subcategoryId: input.subcategoryId,
+    }),
+    ...(input.stationIds !== undefined && { stationIds: input.stationIds }),
+    ...(input.quizId !== undefined && { quizId: input.quizId }),
+    ...(input.procedureImage !== undefined && {
+      procedureImage: input.procedureImage,
+    }),
+    ...(input.assignUsers !== undefined && {
+      assignUsers: input.assignUsers,
+    }),
+    ...(input.isPromo !== undefined && { isPromo: input.isPromo }),
+    ...(input.promoExpiresAt !== undefined && {
+      promoExpiresAt: input.promoExpiresAt
+        ? new Date(input.promoExpiresAt)
+        : null,
+    }),
+    ...(input.promoAudience !== undefined && {
+      promoAudience: input.promoAudience,
+    }),
+    ...(input.promoStartsAt !== undefined && {
+      promoStartsAt: input.promoStartsAt ? new Date(input.promoStartsAt) : null,
+    }),
+    ...(input.status !== undefined && {
+      status: input.status,
+      previousStatus: null,
+    }),
+    ...(input.createNewVersion === true && {
+      version: (existing.version ?? 1) + 1,
+      rootProcedureId: rootId,
+    }),
+    ...(input.showInListing !== undefined && {
+      showInListing: input.showInListing,
+    }),
+    ...(input.changeSummaryEn !== undefined && {
+      changeSummaryEn: input.changeSummaryEn,
+    }),
+    ...(input.changeSummaryEs !== undefined && {
+      changeSummaryEs: input.changeSummaryEs,
+    }),
+    ...(bodyEn !== undefined && { blocksEn: bodyEn }),
+    ...(bodyEs !== undefined && { blocksEs: bodyEs }),
+    // Keep the prior body so employees can read the old and new
+    // wording together, including for minor edits that do not bump version.
+    ...(procedureBodyChanged && {
+      previousBlocksEn: existing.blocksEn,
+      previousBlocksEs: existing.blocksEs,
+    }),
+    ...(contentOrQuizChanged && {
+      contentRevision: (existing.contentRevision ?? 1) + 1,
+    }),
+    ...(isFirstPublish && { createdAt: now }),
+    ...(shouldBumpUpdatedAt && { updatedAt: now }),
+  };
+
+  if (procedureBodyChanged && contentOrQuizChanged) {
+    const revision = (existing.contentRevision ?? 1) + 1;
+    await db.transaction(async (tx) => {
+      await tx
+        .update(procedures)
+        .set(procedureUpdate)
+        .where(eq(procedures.id, id));
+      await tx.insert(procedureRevisionHistory).values({
+        procedureId: id,
+        revision,
+        previousBlocksEn: existing.blocksEn,
+        previousBlocksEs: existing.blocksEs,
+      });
+    });
+  } else {
+    await db
+      .update(procedures)
+      .set(procedureUpdate)
+      .where(eq(procedures.id, id));
+  }
 
   const [row] = await db
     .select({
@@ -760,6 +811,7 @@ export async function listProcedures(
     categoryType?: string | undefined;
     search?: string | undefined;
     includeBody?: boolean | undefined;
+    employeeId?: string | undefined;
     showInListing?: boolean | undefined;
   } = {},
   page: number = 1,
@@ -961,6 +1013,36 @@ export async function listProcedures(
     }
     return pub;
   });
+  if (filter.employeeId && rows.length > 0) {
+    const reviewRows = await db
+      .select({
+        procedureId: procedureReviews.procedureId,
+        reviewedRevision: procedureReviews.reviewedRevision,
+      })
+      .from(procedureReviews)
+      .where(
+        and(
+          eq(procedureReviews.employeeId, filter.employeeId),
+          inArray(
+            procedureReviews.procedureId,
+            rows.map((row) => row.proc.id),
+          ),
+        ),
+      );
+    const reviewedByProcedure = new Map(
+      reviewRows.map((review) => [review.procedureId, review.reviewedRevision]),
+    );
+    for (const [i, row] of rows.entries()) {
+      // Revision 1 is the rollout baseline. Only revisions after deployment
+      // are surfaced as new changes.
+      const reviewedRevision = reviewedByProcedure.get(row.proc.id) ?? 1;
+      const procedure = mapped[i];
+      if (procedure) {
+        procedure.hasUnreviewedChanges =
+          (row.proc.contentRevision ?? 1) > reviewedRevision;
+      }
+    }
+  }
   return formatPaginatedResult(mapped, countRes?.total ?? 0, page, limit);
 }
 
@@ -1025,6 +1107,55 @@ export async function getProcedureBySlug(
 
   const pub = publicProcedure({ ...row.proc, subcategory: row.subcategory });
 
+  if (!isAdmin && actor?.employeeId) {
+    const [review] = await db
+      .select({ reviewedRevision: procedureReviews.reviewedRevision })
+      .from(procedureReviews)
+      .where(
+        and(
+          eq(procedureReviews.employeeId, actor.employeeId),
+          eq(procedureReviews.procedureId, row.proc.id),
+        ),
+      )
+      .limit(1);
+    const reviewedRevision = review?.reviewedRevision ?? 1;
+    pub.hasUnreviewedChanges =
+      (row.proc.contentRevision ?? 1) > reviewedRevision;
+    if (pub.hasUnreviewedChanges) {
+      const [firstPendingBodyChange] = await db
+        .select({
+          previousBlocksEn: procedureRevisionHistory.previousBlocksEn,
+          previousBlocksEs: procedureRevisionHistory.previousBlocksEs,
+        })
+        .from(procedureRevisionHistory)
+        .where(
+          and(
+            eq(procedureRevisionHistory.procedureId, row.proc.id),
+            gt(procedureRevisionHistory.revision, reviewedRevision),
+          ),
+        )
+        .orderBy(procedureRevisionHistory.revision)
+        .limit(1);
+      if (firstPendingBodyChange) {
+        pub.previousBodyEn = firstPendingBodyChange.previousBlocksEn
+          ? parseStoredBody(
+              firstPendingBodyChange.previousBlocksEn,
+              `${row.proc.id}/pendingPreviousBlocksEn`,
+            )
+          : null;
+        pub.previousBodyEs = firstPendingBodyChange.previousBlocksEs
+          ? parseStoredBody(
+              firstPendingBodyChange.previousBlocksEs,
+              `${row.proc.id}/pendingPreviousBlocksEs`,
+            )
+          : null;
+      }
+    } else {
+      pub.previousBodyEn = null;
+      pub.previousBodyEs = null;
+    }
+  }
+
   if (isAdmin) {
     pub.assignUsers = await resolveAssignedUsers(row.proc.assignUsers);
   } else {
@@ -1038,6 +1169,54 @@ export async function getProcedureBySlug(
   }
 
   return pub;
+}
+
+/** Save the latest employee-reviewed procedure content revision. */
+export async function markProcedureReviewed(
+  idOrSlug: string,
+  employeeId: string,
+  requestedRevision: number,
+): Promise<{ reviewedRevision: number }> {
+  const isUuid =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      idOrSlug,
+    );
+  const [procedure] = await db
+    .select({ id: procedures.id, contentRevision: procedures.contentRevision })
+    .from(procedures)
+    .where(isUuid ? eq(procedures.id, idOrSlug) : eq(procedures.slug, idOrSlug))
+    .limit(1);
+  if (!procedure) {
+    throw Object.assign(new ApiError('Procedure not found', 404), {
+      errorCode: 'NOT_FOUND',
+    });
+  }
+
+  const currentRevision = procedure.contentRevision ?? 1;
+  if (
+    !Number.isInteger(requestedRevision) ||
+    requestedRevision < 1 ||
+    requestedRevision > currentRevision
+  ) {
+    throw Object.assign(new ApiError('Invalid procedure revision', 400), {
+      errorCode: 'INVALID_INPUT',
+    });
+  }
+  await db
+    .insert(procedureReviews)
+    .values({
+      employeeId,
+      procedureId: procedure.id,
+      reviewedRevision: requestedRevision,
+    })
+    .onConflictDoUpdate({
+      target: [procedureReviews.employeeId, procedureReviews.procedureId],
+      set: {
+        reviewedRevision: sql`greatest(${procedureReviews.reviewedRevision}, ${requestedRevision})`,
+        reviewedAt: new Date(),
+      },
+    });
+  return { reviewedRevision: requestedRevision };
 }
 
 /**
@@ -1106,6 +1285,7 @@ export async function archiveProcedure(
   id: string,
   actor: AuditActor,
 ): Promise<PublicProcedure> {
+  const now = new Date();
   const [existing] = await db
     .select({ proc: procedures, subcategory: subcategories })
     .from(procedures)
@@ -1161,6 +1341,7 @@ export async function unarchiveProcedure(
   id: string,
   actor: AuditActor,
 ): Promise<PublicProcedure> {
+  const now = new Date();
   const [existing] = await db
     .select({ proc: procedures, subcategory: subcategories })
     .from(procedures)
@@ -1218,6 +1399,7 @@ export async function updateProcedureStations(
   stationIds: string[] | null,
   actor: AuditActor,
 ): Promise<PublicProcedure> {
+  const now = new Date();
   const ids = stationIds ?? [];
   if (ids.length > 0) {
     const st = await db

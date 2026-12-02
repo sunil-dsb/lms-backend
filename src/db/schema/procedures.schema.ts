@@ -39,10 +39,14 @@ export const procedures = pgTable(
     assignUsers: uuid('assign_users').array(),
     status: text('status').$type<ProcedureStatus>().notNull().default('draft'),
     version: integer('version').notNull().default(1),
+    // Incremented only when employee-visible procedure content changes.
+    contentRevision: integer('content_revision').notNull().default(1),
     rootProcedureId: uuid('root_procedure_id'),
     showInListing: boolean('show_in_listing').notNull().default(true),
     changeSummaryEn: text('change_summary_en'),
     changeSummaryEs: text('change_summary_es'),
+    previousBlocksEn: jsonb('previous_blocks_en').$type<unknown>(),
+    previousBlocksEs: jsonb('previous_blocks_es').$type<unknown>(),
     // Stores the status before archiving so it can be restored on unarchive.
     previousStatus: text('previous_status').$type<ProcedureStatus>(),
     blocksEn: jsonb('blocks_en').$type<unknown>().notNull(),

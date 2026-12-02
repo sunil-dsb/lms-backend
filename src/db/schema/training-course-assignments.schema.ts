@@ -34,6 +34,7 @@ export const trainingCourseAssignments = pgTable(
       withTimezone: true,
     }),
     completedVersion: integer('completed_version'),
+    reviewedRevision: integer('reviewed_revision').notNull().default(1),
     needsRetake: boolean('needs_retake').notNull().default(false),
     reassignedAt: timestamp('reassigned_at', { withTimezone: true }),
     assignedAt: timestamp('assigned_at', { withTimezone: true })

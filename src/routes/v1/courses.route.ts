@@ -15,6 +15,7 @@ import {
   completeCurrentChapter,
   listMyTraining,
   getMyTrainingCourse,
+  markMyTrainingCourseReviewed,
   getCourseAssignments,
   getTrainingProgress,
   exportTrainingProgress,
@@ -65,6 +66,12 @@ coursesRoute.get(
   requireAuth,
   requireRoles(['employee', 'supervisor', 'manager']),
   getMyTrainingCourse,
+);
+coursesRoute.post(
+  '/my-training/:courseId/review',
+  requireAuth,
+  requireRoles(['employee', 'supervisor', 'manager']),
+  markMyTrainingCourseReviewed,
 );
 coursesRoute.get(
   '/:id/assignments',

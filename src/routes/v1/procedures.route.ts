@@ -14,6 +14,7 @@ import {
   deleteProcedure,
   getAssignedProcedures,
   importProcedure,
+  markProcedureReviewed,
 } from '../../controllers/v1/procedures.controller.ts';
 import { requireAuth } from '../../config/middleware.ts';
 import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
@@ -32,6 +33,8 @@ proceduresRoute.get(
 
 // Public read route (any logged-in employee)
 proceduresRoute.get('/assigned', requireAuth, getAssignedProcedures);
+
+proceduresRoute.post('/:id/review', requireAuth, markProcedureReviewed);
 
 // Procedure versions history route (must be before /:slug)
 proceduresRoute.get(

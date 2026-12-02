@@ -144,6 +144,7 @@ export const getAssignedProcedures = catchAsync(
         assignedEmployeeId: !isAdmin
           ? req.employee?.id || undefined
           : undefined,
+        employeeId: !isAdmin ? req.employee?.id || undefined : undefined,
         scope,
         isPromo,
         categoryIds: categoryId ? [categoryId] : undefined,
@@ -159,6 +160,34 @@ export const getAssignedProcedures = catchAsync(
         meta: paginatedResult.meta,
       }),
     );
+  },
+);
+
+// POST /api/v1/procedures/:id/review (authenticated employee)
+export const markProcedureReviewed = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const employeeId = req.employee?.id;
+    if (!req.userId || !employeeId) {
+      throw new ApiError('Employee account required', 403, true, '', {
+        code: 'EMPLOYEE_REQUIRED',
+      });
+    }
+    const id = req.params.id;
+    if (typeof id !== 'string' || id.length === 0) {
+      throw new ApiError('Missing procedure id', 400, true, '', {
+        code: 'INVALID_INPUT',
+      });
+    }
+    const result = await proceduresService.markProcedureReviewed(
+      id,
+      employeeId,
+      req.body?.revision,
+    );
+    res
+      .status(200)
+      .json(
+        ApiResponse.success('Procedure changes marked as reviewed', result),
+      );
   },
 );
 

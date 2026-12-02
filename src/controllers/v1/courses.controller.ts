@@ -151,6 +151,29 @@ export const getMyTrainingCourse = catchAsync(
   },
 );
 
+// POST /api/v1/courses/my-training/:courseId/review
+export const markMyTrainingCourseReviewed = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const courseId = uuidParamSchema.safeParse(req.params.courseId);
+    const body = z
+      .object({ revision: z.number().int().positive() })
+      .safeParse(req.body);
+    if (!courseId.success || !body.success) {
+      throw new ApiError('Invalid course review request', 400, true, '', {
+        code: 'INVALID_INPUT',
+      });
+    }
+    const result = await courseAssignmentsService.markEmployeeCourseReviewed(
+      courseId.data,
+      requireEmployeeId(req),
+      body.data.revision,
+    );
+    res
+      .status(200)
+      .json(ApiResponse.success('Course changes marked as reviewed', result));
+  },
+);
+
 // GET /api/v1/courses/:id
 export const getCourse = catchAsync(
   async (req: Request, res: Response): Promise<void> => {

@@ -5,6 +5,7 @@ import {
   count,
   desc,
   eq,
+  gt,
   inArray,
   isNotNull,
   notInArray,
@@ -15,7 +16,9 @@ import {
   employees,
   trainingChapters,
   trainingCourseAssignments,
+  trainingCourseRevisionHistory,
   trainingCourses,
+  procedures,
   quiz,
   type AuditChanges,
   type EmployeeStatus,
@@ -115,6 +118,10 @@ function chapterDisplayData(chapter: CourseWithChapters['chapters'][number]) {
     subtitleEn: chapter.subtitleEn,
     subtitleEs: chapter.subtitleEs,
     blocks,
+    previousBlocks: Array.isArray(chapter.previousBlocks)
+      ? chapter.previousBlocks
+      : null,
+    contentRevision: chapter.contentRevision ?? 1,
     procedureId: chapter.procedureId,
     quizId: chapter.quizId,
     minCorrectAnswers: chapter.minCorrectAnswers,
@@ -144,6 +151,8 @@ type EmployeeTrainingRow = {
   purposeEs: string;
   courseStatus: TrainingCourseStatus;
   version?: number | null;
+  contentRevision?: number | null;
+  reviewedRevision?: number | null;
   changeSummaryEn?: string | null;
   changeSummaryEs?: string | null;
   needsRetake?: boolean;
@@ -190,10 +199,12 @@ export async function listEmployeeTraining(employeeId: string) {
         purposeEs: trainingCourses.purposeEs,
         courseStatus: trainingCourses.status,
         version: trainingCourses.version,
+        contentRevision: trainingCourses.contentRevision,
         changeSummaryEn: trainingCourses.changeSummaryEn,
         changeSummaryEs: trainingCourses.changeSummaryEs,
         needsRetake: trainingCourseAssignments.needsRetake,
         completedVersion: trainingCourseAssignments.completedVersion,
+        reviewedRevision: trainingCourseAssignments.reviewedRevision,
         isRequired: trainingCourseAssignments.isRequired,
         dueDate: trainingCourseAssignments.dueDate,
         assignedAt: trainingCourseAssignments.assignedAt,
@@ -235,10 +246,12 @@ export async function listEmployeeTraining(employeeId: string) {
         purposeEs: trainingCourses.purposeEs,
         courseStatus: trainingCourses.status,
         version: trainingCourses.version,
+        contentRevision: trainingCourses.contentRevision,
         changeSummaryEn: trainingCourses.changeSummaryEn,
         changeSummaryEs: trainingCourses.changeSummaryEs,
         needsRetake: trainingCourseAssignments.needsRetake,
         completedVersion: trainingCourseAssignments.completedVersion,
+        reviewedRevision: trainingCourseAssignments.reviewedRevision,
         isRequired: trainingCourseAssignments.isRequired,
         dueDate: trainingCourseAssignments.dueDate,
         assignedAt: trainingCourseAssignments.assignedAt,
@@ -339,6 +352,9 @@ export async function listEmployeeTraining(employeeId: string) {
         : null,
       overrideReason: assignment.overrideReason ?? null,
       isOverridden,
+      hasUnreviewedChanges:
+        completed &&
+        (assignment.contentRevision ?? 1) > (assignment.reviewedRevision ?? 1),
     };
   });
 }
@@ -475,6 +491,7 @@ export async function syncEmployeeCourses(
 
   type CourseRow = {
     id: string;
+    contentRevision: number;
     assignUsers: string[] | null;
     stationIds: string[] | null;
     locationIds: string[] | null;
@@ -484,6 +501,7 @@ export async function syncEmployeeCourses(
   const allCourses: CourseRow[] = await runner
     .select({
       id: trainingCourses.id,
+      contentRevision: trainingCourses.contentRevision,
       assignUsers: trainingCourses.assignUsers,
       stationIds: trainingCourses.stationIds,
       locationIds: trainingCourses.locationIds,
@@ -602,6 +620,7 @@ export async function syncEmployeeCourses(
         dueDate: dueDateStr,
         isRequired: true,
         currentChapterId: firstChapter?.id ?? null,
+        reviewedRevision: course.contentRevision ?? 1,
       })
       .onConflictDoNothing({
         target: [
@@ -720,7 +739,55 @@ export async function getEmployeeTrainingCourse(
     });
   }
 
-  const chapters = course.chapters.map(chapterDisplayData);
+  let chapters = course.chapters.map(chapterDisplayData);
+  const reviewedRevision = assignment.reviewedRevision ?? 1;
+  const hasUnreviewedChanges =
+    Boolean(assignment.courseCompletedAt) &&
+    (course.contentRevision ?? 1) > reviewedRevision;
+  if (hasUnreviewedChanges) {
+    const [firstPendingChapterSnapshot] = await db
+      .select({
+        previousChapters: trainingCourseRevisionHistory.previousChapters,
+      })
+      .from(trainingCourseRevisionHistory)
+      .where(
+        and(
+          eq(trainingCourseRevisionHistory.courseId, courseId),
+          gt(trainingCourseRevisionHistory.revision, reviewedRevision),
+        ),
+      )
+      .orderBy(trainingCourseRevisionHistory.revision)
+      .limit(1);
+    if (firstPendingChapterSnapshot) {
+      const previousById = new Map(
+        firstPendingChapterSnapshot.previousChapters
+          .filter(
+            (chapter): chapter is Record<string, unknown> =>
+              Boolean(chapter) && typeof chapter === 'object',
+          )
+          .map((chapter) => [String(chapter.id), chapter]),
+      );
+      chapters = chapters.map((chapter) => {
+        const previous = previousById.get(chapter.id);
+        return {
+          ...chapter,
+          previousBlocks: previous
+            ? ((previous.blocks as unknown[] | null) ?? null)
+            : [],
+        };
+      });
+    } else {
+      chapters = chapters.map((chapter) => ({
+        ...chapter,
+        previousBlocks: null,
+      }));
+    }
+  } else {
+    chapters = chapters.map((chapter) => ({
+      ...chapter,
+      previousBlocks: null,
+    }));
+  }
   const effectiveCurrentChapterId =
     assignment.currentChapterId ??
     (assignment.courseCompletedAt ? null : (chapters[0]?.id ?? null));
@@ -770,6 +837,8 @@ export async function getEmployeeTrainingCourse(
       status: detailStatus,
       needsRetake: assignment.needsRetake ?? false,
       completedVersion: assignment.completedVersion ?? null,
+      reviewedRevision: assignment.reviewedRevision ?? 1,
+      hasUnreviewedChanges,
       reassignedAt: assignment.reassignedAt?.toISOString() ?? null,
     },
     course: {
@@ -779,11 +848,53 @@ export async function getEmployeeTrainingCourse(
       purposeEn: course.purposeEn,
       purposeEs: course.purposeEs,
       version: course.version ?? 1,
+      contentRevision: course.contentRevision ?? 1,
       changeSummaryEn: course.changeSummaryEn ?? null,
       changeSummaryEs: course.changeSummaryEs ?? null,
       chapters,
     },
   };
+}
+
+/** Save the course content revision explicitly reviewed by this assignee. */
+export async function markEmployeeCourseReviewed(
+  courseId: string,
+  employeeId: string,
+  requestedRevision: number,
+): Promise<{ reviewedRevision: number }> {
+  await assertEmployeeCanAccessTrainingCourse(courseId, employeeId);
+  const [course] = await db
+    .select({ contentRevision: trainingCourses.contentRevision })
+    .from(trainingCourses)
+    .where(eq(trainingCourses.id, courseId))
+    .limit(1);
+  if (!course) {
+    throw new ApiError('Training course not found', 404, true, '', {
+      code: 'COURSE_NOT_FOUND',
+    });
+  }
+  const currentRevision = course.contentRevision ?? 1;
+  if (
+    !Number.isInteger(requestedRevision) ||
+    requestedRevision < 1 ||
+    requestedRevision > currentRevision
+  ) {
+    throw new ApiError('Invalid course revision', 400, true, '', {
+      code: 'INVALID_INPUT',
+    });
+  }
+  await db
+    .update(trainingCourseAssignments)
+    .set({
+      reviewedRevision: sql`greatest(${trainingCourseAssignments.reviewedRevision}, ${requestedRevision})`,
+    })
+    .where(
+      and(
+        eq(trainingCourseAssignments.courseId, courseId),
+        eq(trainingCourseAssignments.employeeId, employeeId),
+      ),
+    );
+  return { reviewedRevision: requestedRevision };
 }
 
 /**
@@ -808,6 +919,7 @@ export async function assignCourse(
       .select({
         id: trainingCourses.id,
         titleEn: trainingCourses.titleEn,
+        contentRevision: trainingCourses.contentRevision,
         assignUsers: trainingCourses.assignUsers,
         stationIds: trainingCourses.stationIds,
         locationIds: trainingCourses.locationIds,
@@ -980,6 +1092,7 @@ export async function assignCourse(
               dueDate: assignmentDueDate,
               isRequired: input.isRequired ?? false,
               currentChapterId: firstChapter?.id ?? null,
+              reviewedRevision: existing.contentRevision ?? 1,
             })),
           )
           .onConflictDoUpdate({
@@ -1006,6 +1119,7 @@ export async function assignCourse(
             dueDate: assignmentDueDate,
             isRequired: input.isRequired ?? false,
             currentChapterId: firstChapter?.id ?? null,
+            reviewedRevision: existing.contentRevision ?? 1,
           })),
         )
         .onConflictDoNothing({

@@ -29,6 +29,7 @@ export const trainingCourses = pgTable(
       .notNull()
       .default('published'),
     version: integer('version').notNull().default(1),
+    contentRevision: integer('content_revision').notNull().default(1),
     rootCourseId: uuid('root_course_id'),
     changeSummaryEn: text('change_summary_en'),
     changeSummaryEs: text('change_summary_es'),
