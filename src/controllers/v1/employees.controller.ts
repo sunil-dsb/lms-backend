@@ -174,7 +174,10 @@ export const listEmployees = catchAsync(
       baseConditions.push(sql`EXISTS (
         SELECT 1
         FROM training_course_assignments overdue_assignment
+        INNER JOIN training_courses overdue_course
+          ON overdue_course.id = overdue_assignment.course_id
         WHERE overdue_assignment.employee_id = ${employees.id}
+          AND overdue_course.status = 'published'
           AND overdue_assignment.course_completed_at IS NULL
           AND overdue_assignment.due_date < ${todayDate}::date
       )`);
@@ -341,6 +344,7 @@ export const listEmployees = catchAsync(
           .where(
             and(
               inArray(trainingCourseAssignments.employeeId, pageEmployeeIds),
+              eq(trainingCourses.status, 'published'),
               isNull(trainingCourseAssignments.courseCompletedAt),
               sql`${trainingCourseAssignments.dueDate} < ${todayDate}::date`,
             ),
