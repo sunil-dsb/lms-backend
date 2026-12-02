@@ -31,9 +31,10 @@ RUN rm -rf node_modules/.pnpm/@esbuild+* node_modules/.pnpm/esbuild@*
 # Runtime stage
 FROM node:22-alpine AS runtime
 
-# The app only needs the node binary. Dropping the bundled package managers
-# removes their dependencies from the image and from vulnerability scans.
-RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx \
+# The app only needs the node binary. Upgrade Alpine packages for security patches
+# and drop the bundled package managers from the image and vulnerability scans.
+RUN apk upgrade --no-cache \
+    && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx \
     /usr/local/bin/corepack /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
 ENV NODE_ENV=production
