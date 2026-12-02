@@ -17,10 +17,18 @@ const server = app.listen(config.port, () => {
     });
 });
 
+// Keep connection pool warm to prevent Neon compute auto-suspend and eliminate cold starts
+const keepAliveTimer = setInterval(() => {
+  sql`select 1 as ok`.catch((err) => {
+    logger.debug({ err }, 'Keep-alive ping failed');
+  });
+}, 60_000);
+
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  clearInterval(keepAliveTimer);
   logger.info({ signal }, 'shutdown initiated');
 
   // Stop accepting new connections; existing requests get to finish.

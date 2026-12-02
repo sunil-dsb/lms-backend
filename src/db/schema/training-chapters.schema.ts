@@ -28,6 +28,8 @@ export const trainingChapters = pgTable(
     subtitleEs: text('subtitle_es').notNull().default(''),
     // Rich content blocks — same shape as procedures.blocks_en / blocks_es.
     blocks: jsonb('blocks').$type<unknown[]>().notNull().default([]),
+    previousBlocks: jsonb('previous_blocks').$type<unknown[] | null>(),
+    contentRevision: integer('content_revision').notNull().default(1),
     // Optional attached procedure (SET NULL if procedure is deleted).
     procedureId: uuid('procedure_id').references(() => procedures.id, {
       onDelete: 'set null',

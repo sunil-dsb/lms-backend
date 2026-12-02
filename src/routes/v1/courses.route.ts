@@ -2,17 +2,20 @@ import express, { type Router } from 'express';
 import {
   listCourses,
   getCourse,
+  getCourseVersions,
   createCourse,
   updateCourse,
   archiveCourse,
   unarchiveCourse,
   deleteCourse,
   assignCourse,
+  checkAssignmentReadiness,
   unassignCourse,
   getMyCourseProgress,
   completeCurrentChapter,
   listMyTraining,
   getMyTrainingCourse,
+  markMyTrainingCourseReviewed,
   getCourseAssignments,
   getTrainingProgress,
   exportTrainingProgress,
@@ -64,11 +67,23 @@ coursesRoute.get(
   requireRoles(['employee', 'supervisor', 'manager']),
   getMyTrainingCourse,
 );
+coursesRoute.post(
+  '/my-training/:courseId/review',
+  requireAuth,
+  requireRoles(['employee', 'supervisor', 'manager']),
+  markMyTrainingCourseReviewed,
+);
 coursesRoute.get(
   '/:id/assignments',
   requireAuth,
   requireRoles(['super_admin', 'manager', 'supervisor']),
   getCourseAssignments,
+);
+coursesRoute.get(
+  '/:id/versions',
+  requireAuth,
+  requireRoles(['super_admin', 'manager', 'supervisor', 'employee']),
+  getCourseVersions,
 );
 coursesRoute.get('/:id', requireAuth, getCourse);
 coursesRoute.get(
@@ -94,6 +109,13 @@ coursesRoute.post(
     message: 'Too many course creations, please try again later.',
   }),
   createCourse,
+);
+
+coursesRoute.post(
+  '/:id/assignment-readiness',
+  requireAuth,
+  requireRoles(['super_admin', 'manager', 'supervisor']),
+  checkAssignmentReadiness,
 );
 
 coursesRoute.post(

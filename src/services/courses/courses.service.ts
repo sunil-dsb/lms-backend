@@ -22,6 +22,7 @@ import {
   employees,
   trainingCourseAssignments,
   trainingCourses,
+  trainingCourseRevisionHistory,
   trainingChapters,
   quiz,
   type AuditChanges,
@@ -100,8 +101,31 @@ export async function syncCourseStationAssignments(
 
   if (stationEmployees.length === 0) return;
 
+  const [durationSource] = await tx
+    .select({
+      dueDate: trainingCourseAssignments.dueDate,
+      assignedAt: trainingCourseAssignments.assignedAt,
+    })
+    .from(trainingCourseAssignments)
+    .where(eq(trainingCourseAssignments.courseId, courseId))
+    .orderBy(desc(trainingCourseAssignments.assignedAt))
+    .limit(1);
+  const dueDays = durationSource
+    ? Math.max(
+        1,
+        Math.round(
+          (new Date(`${durationSource.dueDate}T00:00:00Z`).getTime() -
+            Date.UTC(
+              durationSource.assignedAt.getUTCFullYear(),
+              durationSource.assignedAt.getUTCMonth(),
+              durationSource.assignedAt.getUTCDate(),
+            )) /
+            86400000,
+        ),
+      )
+    : 7;
   const defaultDue = new Date();
-  defaultDue.setDate(defaultDue.getDate() + 7);
+  defaultDue.setUTCDate(defaultDue.getUTCDate() + dueDays);
   const dueDateStr = defaultDue.toISOString().slice(0, 10);
 
   const empIds: string[] = stationEmployees.map((e: { id: string }) => e.id);
@@ -148,6 +172,9 @@ export async function createCourse(
   input: CreateCourseInput,
   actor: AuditActor,
 ): Promise<CourseWithChapters> {
+  if (input.chapters.length > 0) {
+    await assertChaptersHaveQuizQuestions(input.chapters);
+  }
   return await db.transaction(async (tx) => {
     const [insertedCourse] = await tx
       .insert(trainingCourses)
@@ -295,6 +322,70 @@ export async function getCourseById(id: string): Promise<CourseWithChapters> {
 }
 
 /**
+ * Returns all versions sharing the same root course lineage.
+ * Ordered newest version first.
+ */
+export async function getCourseVersions(
+  courseId: string,
+): Promise<CourseWithChapters[]> {
+  const [current] = await db
+    .select()
+    .from(trainingCourses)
+    .where(eq(trainingCourses.id, courseId))
+    .limit(1);
+
+  if (!current) {
+    throw new ApiError('Training course not found', 404, true, '', {
+      code: 'COURSE_NOT_FOUND',
+    });
+  }
+
+  const rootId = current.rootCourseId ?? current.id;
+
+  const versionCourses = await db
+    .select()
+    .from(trainingCourses)
+    .where(
+      or(
+        eq(trainingCourses.id, rootId),
+        eq(trainingCourses.rootCourseId, rootId),
+      ),
+    )
+    .orderBy(desc(trainingCourses.version), desc(trainingCourses.updatedAt));
+
+  return Promise.all(
+    versionCourses.map(async (course) => {
+      const chapterRows = await db
+        .select({
+          chapter: trainingChapters,
+          chapterQuiz: quiz,
+        })
+        .from(trainingChapters)
+        .leftJoin(quiz, eq(trainingChapters.quizId, quiz.id))
+        .where(eq(trainingChapters.courseId, course.id))
+        .orderBy(asc(trainingChapters.number));
+
+      const chapters = chapterRows.map((r) => ({
+        ...r.chapter,
+        quiz: r.chapterQuiz
+          ? {
+              id: r.chapterQuiz.id,
+              attached: true,
+              questions: r.chapterQuiz.questions,
+              minCorrectAnswers: r.chapter.minCorrectAnswers ?? null,
+            }
+          : null,
+      }));
+
+      return {
+        ...course,
+        chapters,
+      };
+    }),
+  );
+}
+
+/**
  * Lists courses with optional text search, status filtering, assignment filtering, and pagination.
  */
 export async function listCourses(params: {
@@ -429,6 +520,9 @@ export async function updateCourse(
   input: UpdateCourseInput,
   actor: AuditActor,
 ): Promise<CourseWithChapters> {
+  if (input.chapters && input.chapters.length > 0) {
+    await assertChaptersHaveQuizQuestions(input.chapters);
+  }
   return await db.transaction(async (tx) => {
     const [existing] = await tx
       .select()
@@ -442,8 +536,9 @@ export async function updateCourse(
       });
     }
 
+    const updateTimestamp = new Date();
     const updateValues: Partial<typeof trainingCourses.$inferInsert> = {
-      updatedAt: new Date(),
+      updatedAt: updateTimestamp,
     };
 
     if (input.titleEn !== undefined) updateValues.titleEn = input.titleEn;
@@ -454,6 +549,64 @@ export async function updateCourse(
       updateValues.assignUsers = input.assignUsers;
     if (input.stationIds !== undefined)
       updateValues.stationIds = input.stationIds;
+    const rootCourseId = existing.rootCourseId ?? existing.id;
+    if (input.createNewVersion === true) {
+      updateValues.version = (existing.version ?? 1) + 1;
+      updateValues.rootCourseId = rootCourseId;
+
+      // Archive previous version state in a new trainingCourses entry
+      const archiveCourseId = crypto.randomUUID();
+      await tx.insert(trainingCourses).values({
+        id: archiveCourseId,
+        titleEn: existing.titleEn,
+        titleEs: existing.titleEs,
+        purposeEn: existing.purposeEn,
+        purposeEs: existing.purposeEs,
+        status: 'archived',
+        version: existing.version ?? 1,
+        rootCourseId: rootCourseId,
+        changeSummaryEn: existing.changeSummaryEn,
+        changeSummaryEs: existing.changeSummaryEs,
+        assignUsers: existing.assignUsers,
+        stationIds: existing.stationIds,
+        locationIds: existing.locationIds,
+        jobIds: existing.jobIds,
+        createdBy: existing.createdBy,
+        createdAt: existing.createdAt,
+        updatedAt: new Date(),
+      });
+
+      // Clone existing chapters to the archived course
+      const existingChapters = await tx
+        .select()
+        .from(trainingChapters)
+        .where(eq(trainingChapters.courseId, id));
+
+      if (existingChapters.length > 0) {
+        await tx.insert(trainingChapters).values(
+          existingChapters.map((ch) => ({
+            id: crypto.randomUUID(),
+            courseId: archiveCourseId,
+            number: ch.number,
+            titleEn: ch.titleEn,
+            titleEs: ch.titleEs,
+            subtitleEn: ch.subtitleEn,
+            subtitleEs: ch.subtitleEs,
+            blocks: ch.blocks,
+            previousBlocks: ch.previousBlocks,
+            procedureId: ch.procedureId,
+            quizId: ch.quizId,
+            minCorrectAnswers: ch.minCorrectAnswers,
+          })),
+        );
+      }
+    }
+    if (input.changeSummaryEn !== undefined) {
+      updateValues.changeSummaryEn = input.changeSummaryEn;
+    }
+    if (input.changeSummaryEs !== undefined) {
+      updateValues.changeSummaryEs = input.changeSummaryEs;
+    }
 
     const [updatedCourse] = await tx
       .update(trainingCourses)
@@ -469,8 +622,9 @@ export async function updateCourse(
     // Snapshot the old set first: the delete destroys the only "before"
     // state the audit diff could compare against (block edits live here).
     let chapterChanges: AuditChanges = {};
+    let beforeChapters: BeforeChapter[] = [];
     if (input.chapters !== undefined) {
-      const beforeChapters = await tx
+      beforeChapters = await tx
         .select({
           id: trainingChapters.id,
           number: trainingChapters.number,
@@ -479,9 +633,12 @@ export async function updateCourse(
           subtitleEn: trainingChapters.subtitleEn,
           subtitleEs: trainingChapters.subtitleEs,
           blocks: trainingChapters.blocks,
+          previousBlocks: trainingChapters.previousBlocks,
+          contentRevision: trainingChapters.contentRevision,
           procedureId: trainingChapters.procedureId,
           quizId: trainingChapters.quizId,
           minCorrectAnswers: trainingChapters.minCorrectAnswers,
+          updatedAt: trainingChapters.updatedAt,
         })
         .from(trainingChapters)
         .where(eq(trainingChapters.courseId, id));
@@ -491,20 +648,47 @@ export async function updateCourse(
         .where(eq(trainingChapters.courseId, id));
 
       if (input.chapters.length > 0) {
-        const chapterValues = input.chapters.map((ch, idx) => ({
-          ...(ch.id ? { id: ch.id } : {}),
-          courseId: id,
-          number: ch.number || idx + 1,
-          titleEn: ch.titleEn,
-          titleEs: ch.titleEs,
-          subtitleEn: ch.subtitleEn || '',
-          subtitleEs: ch.subtitleEs || '',
-          blocks: ch.blocks || [],
-          procedureId: ch.procedureId || null,
-          quizId: ch.quizId || null,
-          minCorrectAnswers: ch.minCorrectAnswers ?? null,
-          updatedAt: new Date(),
-        }));
+        const chapterValues = input.chapters.map((ch, idx) => {
+          const chapterNumber = ch.number || idx + 1;
+          const previous =
+            (ch.id
+              ? beforeChapters.find((item) => item.id === ch.id)
+              : undefined) ??
+            beforeChapters.find((item) => item.number === chapterNumber);
+          const nextContent = {
+            number: chapterNumber,
+            titleEn: ch.titleEn,
+            titleEs: ch.titleEs,
+            subtitleEn: ch.subtitleEn || '',
+            subtitleEs: ch.subtitleEs || '',
+            blocks: ch.blocks || [],
+            procedureId: ch.procedureId || null,
+            quizId: ch.quizId || null,
+            minCorrectAnswers: ch.minCorrectAnswers ?? null,
+          };
+          const unchanged =
+            previous &&
+            Object.keys(nextContent).every(
+              (key) =>
+                JSON.stringify(nextContent[key as keyof typeof nextContent]) ===
+                JSON.stringify(previous[key as keyof typeof previous]),
+            );
+          return {
+            ...(ch.id ? { id: ch.id } : {}),
+            courseId: id,
+            ...nextContent,
+            contentRevision: unchanged
+              ? (previous?.contentRevision ?? 1)
+              : (existing.contentRevision ?? 1) + 1,
+            previousBlocks:
+              previous &&
+              JSON.stringify(nextContent.blocks) !==
+                JSON.stringify(previous.blocks)
+                ? previous.blocks
+                : (previous?.previousBlocks ?? null),
+            updatedAt: unchanged ? previous.updatedAt : updateTimestamp,
+          };
+        });
 
         await tx.insert(trainingChapters).values(chapterValues);
 
@@ -573,12 +757,87 @@ export async function updateCourse(
           'titleEs',
           'purposeEn',
           'purposeEs',
+          'changeSummaryEn',
+          'changeSummaryEs',
           'status',
           'assignUsers',
           'stationIds',
         ],
       ) ?? {};
     const changes: AuditChanges = { ...courseChanges, ...chapterChanges };
+    const chapterContentChanged =
+      input.chapters !== undefined &&
+      hasChapterContentChanged(beforeChapters, input.chapters);
+    const courseContentChanged =
+      chapterContentChanged ||
+      ['titleEn', 'titleEs', 'purposeEn', 'purposeEs'].some((field) =>
+        Object.hasOwn(courseChanges, field),
+      );
+    const contentRevision =
+      (existing.contentRevision ?? 1) + (courseContentChanged ? 1 : 0);
+    const [assignmentCount] = await tx
+      .select({ count: count() })
+      .from(trainingCourseAssignments)
+      .where(eq(trainingCourseAssignments.courseId, id));
+    const hasAssignedEmployees = (assignmentCount?.count ?? 0) > 0;
+    if (courseContentChanged) {
+      await tx
+        .update(trainingCourses)
+        .set({ contentRevision })
+        .where(eq(trainingCourses.id, id));
+    }
+    if (chapterContentChanged && hasAssignedEmployees) {
+      await tx.insert(trainingCourseRevisionHistory).values({
+        courseId: id,
+        revision: contentRevision,
+        previousChapters: beforeChapters.map((chapter) => ({
+          id: chapter.id,
+          number: chapter.number,
+          titleEn: chapter.titleEn,
+          titleEs: chapter.titleEs,
+          subtitleEn: chapter.subtitleEn,
+          subtitleEs: chapter.subtitleEs,
+          blocks: chapter.blocks,
+          procedureId: chapter.procedureId,
+          quizId: chapter.quizId,
+          minCorrectAnswers: chapter.minCorrectAnswers,
+        })),
+      });
+    }
+
+    const hasChangeSummary = Boolean(
+      input.changeSummaryEn?.trim() || input.changeSummaryEs?.trim(),
+    );
+    if (
+      (input.createNewVersion === true ||
+        (courseContentChanged && hasAssignedEmployees)) &&
+      !hasChangeSummary
+    ) {
+      throw new ApiError(
+        'Add a short change summary before publishing course updates',
+        400,
+        true,
+        '',
+        { code: 'COURSE_CHANGE_SUMMARY_REQUIRED' },
+      );
+    }
+
+    // Keep completed courses complete and record when their content changed.
+    // The employee sees the change note without losing chapter progress.
+    if (input.createNewVersion === true || courseContentChanged) {
+      await tx
+        .update(trainingCourseAssignments)
+        .set({
+          needsRetake: false,
+          reassignedAt: updateTimestamp,
+        })
+        .where(
+          and(
+            eq(trainingCourseAssignments.courseId, id),
+            isNotNull(trainingCourseAssignments.courseCompletedAt),
+          ),
+        );
+    }
 
     // No-op saves (nothing moved in the diff) leave no trace: an "update"
     // row with no field-level changes is noise in the log.
@@ -596,9 +855,57 @@ export async function updateCourse(
 
     return {
       ...updatedCourse,
+      contentRevision,
       chapters: currentChapters,
     };
   });
+}
+
+/** Every saved course chapter must resolve to a quiz containing at least one question. */
+async function assertChaptersHaveQuizQuestions(
+  chapters: ChapterInput[],
+): Promise<void> {
+  const quizIds = Array.from(
+    new Set(
+      chapters
+        .map((chapter) => chapter.quizId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+  const quizzes = quizIds.length
+    ? await db
+        .select({ id: quiz.id, questions: quiz.questions })
+        .from(quiz)
+        .where(inArray(quiz.id, quizIds))
+    : [];
+  const quizzesWithQuestions = new Set(
+    quizzes
+      .filter(
+        (item) => Array.isArray(item.questions) && item.questions.length > 0,
+      )
+      .map((item) => item.id),
+  );
+
+  const invalidChapters = chapters
+    .map((chapter, index) => ({
+      chapter,
+      number: chapter.number || index + 1,
+      quizId: chapter.quizId,
+    }))
+    .filter((item) => !item.quizId || !quizzesWithQuestions.has(item.quizId));
+
+  if (invalidChapters.length > 0) {
+    throw new ApiError(
+      'Every course chapter must have a quiz with at least one question.',
+      400,
+      true,
+      '',
+      invalidChapters.map((item) => ({
+        field: 'chapters',
+        message: `Chapter ${item.number} must have a quiz with at least one question.`,
+      })),
+    );
+  }
 }
 
 /**
@@ -715,10 +1022,56 @@ type BeforeChapter = {
   subtitleEn: string;
   subtitleEs: string;
   blocks: unknown[];
+  previousBlocks: unknown[] | null;
+  contentRevision: number;
   procedureId: string | null;
   quizId: string | null;
   minCorrectAnswers: number | null;
+  updatedAt: Date;
 };
+
+/** Compare persisted course content, not the shortened labels used by audit logs. */
+function hasChapterContentChanged(
+  before: BeforeChapter[],
+  after: ChapterInput[],
+): boolean {
+  const matched = new Set<string>();
+
+  for (const [index, chapter] of after.entries()) {
+    const previous =
+      (chapter.id
+        ? before.find((item) => item.id === chapter.id)
+        : undefined) ?? before.find((item) => item.number === chapter.number);
+    if (!previous) return true;
+    matched.add(previous.id);
+
+    const nextContent = {
+      number: chapter.number || index + 1,
+      titleEn: chapter.titleEn,
+      titleEs: chapter.titleEs,
+      subtitleEn: chapter.subtitleEn || '',
+      subtitleEs: chapter.subtitleEs || '',
+      blocks: chapter.blocks || [],
+      procedureId: chapter.procedureId || null,
+      quizId: chapter.quizId || null,
+      minCorrectAnswers: chapter.minCorrectAnswers ?? null,
+    };
+    const previousContent = {
+      number: previous.number,
+      titleEn: previous.titleEn,
+      titleEs: previous.titleEs,
+      subtitleEn: previous.subtitleEn,
+      subtitleEs: previous.subtitleEs,
+      blocks: previous.blocks,
+      procedureId: previous.procedureId,
+      quizId: previous.quizId,
+      minCorrectAnswers: previous.minCorrectAnswers,
+    };
+    if (!isSameValue(previousContent, nextContent)) return true;
+  }
+
+  return matched.size !== before.length;
+}
 
 /**
  * Field-level diff of a chapter-set replacement (updateCourse deletes and

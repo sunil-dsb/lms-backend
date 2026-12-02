@@ -17,10 +17,6 @@ import {
 import catchAsync from '../../shared/utils/catchAsync.ts';
 import { uuidIdParam } from '../../shared/common.validation.ts';
 import { z } from 'zod';
-import {
-  assertEmployeeHasCompletedRequiredTraining,
-  isProcedureInEmployeeRequiredCourse,
-} from '../../services/courses/course-assignments.service.ts';
 
 const updateStationsSchema = z.object({
   stationIds: z.array(z.string().uuid()).nullable().optional(),
@@ -148,6 +144,7 @@ export const getAssignedProcedures = catchAsync(
         assignedEmployeeId: !isAdmin
           ? req.employee?.id || undefined
           : undefined,
+        employeeId: !isAdmin ? req.employee?.id || undefined : undefined,
         scope,
         isPromo,
         categoryIds: categoryId ? [categoryId] : undefined,
@@ -163,6 +160,34 @@ export const getAssignedProcedures = catchAsync(
         meta: paginatedResult.meta,
       }),
     );
+  },
+);
+
+// POST /api/v1/procedures/:id/review (authenticated employee)
+export const markProcedureReviewed = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const employeeId = req.employee?.id;
+    if (!req.userId || !employeeId) {
+      throw new ApiError('Employee account required', 403, true, '', {
+        code: 'EMPLOYEE_REQUIRED',
+      });
+    }
+    const id = req.params.id;
+    if (typeof id !== 'string' || id.length === 0) {
+      throw new ApiError('Missing procedure id', 400, true, '', {
+        code: 'INVALID_INPUT',
+      });
+    }
+    const result = await proceduresService.markProcedureReviewed(
+      id,
+      employeeId,
+      req.body?.revision,
+    );
+    res
+      .status(200)
+      .json(
+        ApiResponse.success('Procedure changes marked as reviewed', result),
+      );
   },
 );
 
@@ -259,6 +284,7 @@ export const filterProcedures = catchAsync(
         categoryIds,
         categoryType,
         search,
+        showInListing: status === 'archived' ? undefined : true,
       },
       page,
       limit,
@@ -288,27 +314,6 @@ export const getProcedure = catchAsync(
       });
     }
 
-    if (
-      !req.isSuperAdmin &&
-      req.employee?.role !== 'manager' &&
-      req.employee?.id
-    ) {
-      const courseId =
-        typeof req.query.trainingCourseId === 'string'
-          ? req.query.trainingCourseId
-          : undefined;
-      const isRequiredCourseProcedure = courseId
-        ? await isProcedureInEmployeeRequiredCourse(
-            req.employee.id,
-            courseId,
-            slug,
-          )
-        : false;
-      if (!isRequiredCourseProcedure) {
-        await assertEmployeeHasCompletedRequiredTraining(req.employee.id);
-      }
-    }
-
     const procedure = await proceduresService.getProcedureBySlug(slug, {
       role: req.isSuperAdmin
         ? 'super_admin'
@@ -324,11 +329,31 @@ export const getProcedure = catchAsync(
         code: 'NOT_FOUND',
       });
     }
+
     res
       .status(200)
       .json(
         ApiResponse.success('Procedure retrieved successfully', { procedure }),
       );
+  },
+);
+
+// GET /api/v1/procedures/:id/versions  (super_admin, manager, supervisor)
+export const getProcedureVersions = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const id = req.params.id;
+    if (typeof id !== 'string' || id.length === 0) {
+      throw new ApiError('Missing procedure id', 400, true, '', {
+        code: 'INVALID_INPUT',
+      });
+    }
+
+    const versions = await proceduresService.getProcedureVersions(id);
+    res.status(200).json(
+      ApiResponse.success('Procedure versions retrieved successfully', {
+        versions,
+      }),
+    );
   },
 );
 

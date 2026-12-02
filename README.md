@@ -309,13 +309,13 @@ New passwords need 8 or more characters with a lowercase letter, an uppercase le
 
 ### Employees - `/api/v1/employees` (super_admin)
 
-| Method | Path              | Notes                                                         |
-| ------ | ----------------- | ------------------------------------------------------------- |
-| GET    | `/`               | List. Filter with `?status=pending\|active\|deactivated\|all` |
-| GET    | `/:id`            | One employee                                                  |
-| POST   | `/`               | Create and send invite. Returns `{ employee, inviteUrl }`     |
-| PUT    | `/:id`            | Full update                                                   |
-| POST   | `/:id/invites`    | Resend invite (pending employees only)                        |
+| Method | Path              | Notes                                                                                    |
+| ------ | ----------------- | ---------------------------------------------------------------------------------------- |
+| GET    | `/`               | List. Filter with `?status=pending\|active\|deactivated\|all`                            |
+| GET    | `/:id`            | One employee                                                                             |
+| POST   | `/`               | Create and send invite. Returns `{ employee, inviteUrl }`                                |
+| PUT    | `/:id`            | Full update                                                                              |
+| POST   | `/:id/invites`    | Resend invite (pending employees only)                                                   |
 | POST   | `/:id/deactivate` | Sets `deactivated` and deletes all their sessions (deactivated accounts remain inactive) |
 
 ### Locations, stations - `/api/v1/locations`, `/api/v1/stations` (super_admin)
@@ -351,28 +351,28 @@ New passwords need 8 or more characters with a lowercase letter, an uppercase le
 
 ### Procedures - `/api/v1/procedures`
 
-| Method | Path             | Access      | Notes                                                                                         |
-| ------ | ---------------- | ----------- | --------------------------------------------------------------------------------------------- |
-| GET    | `/`              | super_admin | List, newest updated first (supports `?search=`, `?isPromo=true\|false`)                      |
+| Method | Path             | Access      | Notes                                                                                                                                         |
+| ------ | ---------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/`              | super_admin | List, newest updated first (supports `?search=`, `?isPromo=true\|false`)                                                                      |
 | GET    | `/assigned`      | session     | Employee-facing procedures list (accepts `?scope=all\|mine\|promos`, `?isPromo=true\|false`, `?categoryId=`, `?search=`, `?page=`, `?limit=`) |
-| GET    | `/filter`        | super_admin | `?status=&stationIds=&subcategoryIds=&categoryIds=&search=&isPromo=` (lists are comma separated UUIDs) |
-| GET    | `/:slug`         | session     | Read one procedure by slug                                                                    |
-| POST   | `/`              | super_admin | Create. Slug is generated from `titleEn` and made unique (`-2`, `-3`, ...)                    |
-| PUT    | `/:id`           | super_admin | Full update, same validation as create                                                        |
-| PATCH  | `/:id/promo`     | super_admin | Update promo dish run-window (`isPromo`, `promoStartsAt`, `promoExpiresAt`, `promoAudience`)  |
-| DELETE | `/:id`           | super_admin | Permanently delete a procedure                                                                |
-| POST   | `/:id/archive`   | super_admin | Saves the current status in `previousStatus`, then sets `archived`                            |
-| POST   | `/:id/unarchive` | super_admin | Restores `previousStatus` (or `draft`)                                                        |
+| GET    | `/filter`        | super_admin | `?status=&stationIds=&subcategoryIds=&categoryIds=&search=&isPromo=` (lists are comma separated UUIDs)                                        |
+| GET    | `/:slug`         | session     | Read one procedure by slug                                                                                                                    |
+| POST   | `/`              | super_admin | Create. Slug is generated from `titleEn` and made unique (`-2`, `-3`, ...)                                                                    |
+| PUT    | `/:id`           | super_admin | Full update, same validation as create                                                                                                        |
+| PATCH  | `/:id/promo`     | super_admin | Update promo dish run-window (`isPromo`, `promoStartsAt`, `promoExpiresAt`, `promoAudience`)                                                  |
+| DELETE | `/:id`           | super_admin | Permanently delete a procedure                                                                                                                |
+| POST   | `/:id/archive`   | super_admin | Saves the current status in `previousStatus`, then sets `archived`                                                                            |
+| POST   | `/:id/unarchive` | super_admin | Restores `previousStatus` (or `draft`)                                                                                                        |
 
 ### Quizzes - `/api/v1/quizzes`
 
-| Method | Path                  | Access      | Notes                                                                                             |
-| ------ | --------------------- | ----------- | ------------------------------------------------------------------------------------------------- |
-| GET    | `/`                   | session     | List quizzes                                                                                      |
-| GET    | `/:id`                | session     | Get single quiz with questions                                                                    |
-| POST   | `/`                   | super_admin | Create quiz with `{ nameEn, nameEs, quizType?, questions[] }` (supports `multiple_choice` and `sequence`) |
-| POST   | `/:id/check-answer`   | session     | Checks answer for a single question (`{ questionId, selectedChoiceId?, sequenceOrder? }`)          |
-| POST   | `/:id/check-answers`  | session     | Batch verification: checks all question answers at once (`{ answers: [...] }`). Returns score, pass status, and per-question evaluation |
+| Method | Path                 | Access      | Notes                                                                                                                                   |
+| ------ | -------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/`                  | session     | List quizzes                                                                                                                            |
+| GET    | `/:id`               | session     | Get single quiz with questions                                                                                                          |
+| POST   | `/`                  | super_admin | Create quiz with `{ nameEn, nameEs, quizType?, questions[] }` (supports `multiple_choice` and `sequence`)                               |
+| POST   | `/:id/check-answer`  | session     | Checks answer for a single question (`{ questionId, selectedChoiceId?, sequenceOrder? }`)                                               |
+| POST   | `/:id/check-answers` | session     | Batch verification: checks all question answers at once (`{ answers: [...] }`). Returns score, pass status, and per-question evaluation |
 
 ### Uploads - `/api/v1/uploads` (super_admin)
 

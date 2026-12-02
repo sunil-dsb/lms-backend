@@ -18,13 +18,19 @@ import {
   desc,
   ne,
   sql,
+  isNull,
 } from 'drizzle-orm';
 import {
   getPaginationParams,
   formatPaginatedResult,
 } from '../../shared/utils/pagination.ts';
 import { db } from '../../db/client.ts';
-import { employees, locations } from '../../db/index.ts';
+import {
+  employees,
+  locations,
+  trainingCourseAssignments,
+  trainingCourses,
+} from '../../db/index.ts';
 
 import {
   sendInviteMagicLink,
@@ -157,6 +163,25 @@ export const listEmployees = catchAsync(
     const status = q.success ? q.data : 'all';
 
     const baseConditions: SQL[] = [];
+    const today = new Date();
+    const todayDate = new Date(
+      today.getTime() - today.getTimezoneOffset() * 60_000,
+    )
+      .toISOString()
+      .slice(0, 10);
+
+    if (req.query.overdueTraining === 'true') {
+      baseConditions.push(sql`EXISTS (
+        SELECT 1
+        FROM training_course_assignments overdue_assignment
+        INNER JOIN training_courses overdue_course
+          ON overdue_course.id = overdue_assignment.course_id
+        WHERE overdue_assignment.employee_id = ${employees.id}
+          AND overdue_course.status = 'published'
+          AND overdue_assignment.course_completed_at IS NULL
+          AND overdue_assignment.due_date < ${todayDate}::date
+      )`);
+    }
 
     if (typeof req.query.role === 'string' && req.query.role !== 'all') {
       const rawRole = req.query.role.toLowerCase();
@@ -301,6 +326,45 @@ export const listEmployees = catchAsync(
     const allJobIds = rows.flatMap((r) => r.employee.jobIds || []);
     const allStationIds = rows.flatMap((r) => r.employee.stationIds || []);
 
+    const pageEmployeeIds = rows.map((r) => r.employee.id);
+    const overdueCourseRows = pageEmployeeIds.length
+      ? await db
+          .select({
+            employeeId: trainingCourseAssignments.employeeId,
+            courseId: trainingCourses.id,
+            titleEn: trainingCourses.titleEn,
+            titleEs: trainingCourses.titleEs,
+            dueDate: trainingCourseAssignments.dueDate,
+          })
+          .from(trainingCourseAssignments)
+          .innerJoin(
+            trainingCourses,
+            eq(trainingCourses.id, trainingCourseAssignments.courseId),
+          )
+          .where(
+            and(
+              inArray(trainingCourseAssignments.employeeId, pageEmployeeIds),
+              eq(trainingCourses.status, 'published'),
+              isNull(trainingCourseAssignments.courseCompletedAt),
+              sql`${trainingCourseAssignments.dueDate} < ${todayDate}::date`,
+            ),
+          )
+      : [];
+    const overdueCoursesByEmployee = new Map<
+      string,
+      Array<{ id: string; titleEn: string; titleEs: string; dueDate: string }>
+    >();
+    for (const row of overdueCourseRows) {
+      const courses = overdueCoursesByEmployee.get(row.employeeId) ?? [];
+      courses.push({
+        id: row.courseId,
+        titleEn: row.titleEn,
+        titleEs: row.titleEs,
+        dueDate: row.dueDate,
+      });
+      overdueCoursesByEmployee.set(row.employeeId, courses);
+    }
+
     const { jobMap, stationMap } = await getJobsAndStationsMap(
       allJobIds,
       allStationIds,
@@ -317,6 +381,8 @@ export const listEmployees = catchAsync(
 
       return {
         ...publicEmployee(r.employee),
+        overdueCourses: overdueCoursesByEmployee.get(r.employee.id) ?? [],
+        hasOverdueTraining: overdueCoursesByEmployee.has(r.employee.id),
         locationName: r.locationName,
         roleName: r.employee.role,
         jobs: resolvedJobs,

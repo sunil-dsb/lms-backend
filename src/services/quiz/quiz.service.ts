@@ -1,6 +1,6 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import crypto from 'node:crypto';
-import { desc, eq, count, ilike, or } from 'drizzle-orm';
+import { desc, eq, count, ilike, or, and, ne } from 'drizzle-orm';
 import {
   formatPaginatedResult,
   type PaginatedResult,
@@ -186,17 +186,25 @@ export async function updateQuiz(
   if (parsed.quizType !== undefined) updateData.quizType = parsed.quizType;
   if (parsed.questions !== undefined) updateData.questions = parsed.questions;
 
+  let updated = existing;
   if (Object.keys(updateData).length > 0) {
-    await db.update(quiz).set(updateData).where(eq(quiz.id, id));
+    const [row] = await db
+      .update(quiz)
+      .set(updateData)
+      .where(eq(quiz.id, id))
+      .returning();
+    if (row) updated = row;
   }
 
   if (parsed.procedureId !== undefined) {
     if (parsed.procedureId) {
-      // Unlink any procedure previously pointing to this quiz
+      // Unlink any other procedure previously pointing to this quiz
       await db
         .update(procedures)
         .set({ quizId: null })
-        .where(eq(procedures.quizId, id));
+        .where(
+          and(eq(procedures.quizId, id), ne(procedures.id, parsed.procedureId)),
+        );
       // Link the new procedure
       await db
         .update(procedures)
@@ -211,18 +219,6 @@ export async function updateQuiz(
     }
   }
 
-  const [updated] = await db
-    .select()
-    .from(quiz)
-    .where(eq(quiz.id, id))
-    .limit(1);
-
-  if (!updated) {
-    throw Object.assign(new ApiError('Quiz not found', 404), {
-      errorCode: 'QUIZ_NOT_FOUND',
-    });
-  }
-
   // Same rule as course updates: a save that moved nothing leaves no row.
   // Questions are diffed as summarized label lists — the raw JSON is the
   // whole quiz document, and a count would miss choice/answer edits.
@@ -235,7 +231,7 @@ export async function updateQuiz(
     changes.questions = { from: beforeQuestions, to: afterQuestions };
   }
   if (Object.keys(changes).length > 0) {
-    await recordAudit({
+    void recordAudit({
       actor,
       itemType: 'quiz',
       itemId: id,

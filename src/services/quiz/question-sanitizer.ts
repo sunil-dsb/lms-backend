@@ -208,6 +208,15 @@ export function sanitizeAndValidateQuestions(
       }
 
       if (validChoices.length >= 2 && (rawPromptEn || rawPromptEs)) {
+        const cappedChoices = validChoices.slice(0, 5); // cap at 5 options max
+        // Shuffle choices using Fisher-Yates so the correct option is not always first
+        for (let i = cappedChoices.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const temp = cappedChoices[i]!;
+          cappedChoices[i] = cappedChoices[j]!;
+          cappedChoices[j] = temp;
+        }
+
         const qCandidate = {
           id: qId,
           type: 'multiple_choice' as const,
@@ -215,7 +224,7 @@ export function sanitizeAndValidateQuestions(
             en: rawPromptEn || rawPromptEs,
             es: rawPromptEs || rawPromptEn,
           },
-          choices: validChoices.slice(0, 5), // cap at 5 options max
+          choices: cappedChoices,
           correctChoiceId,
         };
 
