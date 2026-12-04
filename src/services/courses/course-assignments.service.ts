@@ -33,6 +33,7 @@ import {
   isSameValue,
   type AuditActor,
 } from '../audit/audit.service.ts';
+import * as notificationsService from '../v1/notifications.service.ts';
 
 function blockKinds(blocks: unknown[]): Set<string> {
   return new Set(
@@ -914,7 +915,7 @@ export async function assignCourse(
   },
   actor: AuditActor,
 ): Promise<{ courseId: string; assignedCount: number; assignUsers: string[] }> {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select({
         id: trainingCourses.id,
@@ -1194,8 +1195,41 @@ export async function assignCourse(
       courseId,
       assignedCount: targetEmployeeIds.length,
       assignUsers: nextUsers,
+      _notifyEmployeeIds: targetEmployeeIds,
+      _courseTitle: existing.titleEn,
+      _dueDate: assignmentDueDate,
     };
   });
+
+  if (result._notifyEmployeeIds.length > 0) {
+    db.select({ userId: employees.userId })
+      .from(employees)
+      .where(inArray(employees.id, result._notifyEmployeeIds))
+      .then((rows) => {
+        const userIds = rows
+          .map((r) => r.userId)
+          .filter((id): id is string => Boolean(id));
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(userIds, 'course_assigned', {
+          title: `New course assigned: ${result._courseTitle}`,
+          message: `You have been assigned "${result._courseTitle}" (due ${result._dueDate}).`,
+          actionUrl: `/courses/${courseId}`,
+          metadata: { courseId, dueDate: result._dueDate },
+        });
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId },
+          'Failed to send course_assigned notifications',
+        );
+      });
+  }
+
+  return {
+    courseId: result.courseId,
+    assignedCount: result.assignedCount,
+    assignUsers: result.assignUsers,
+  };
 }
 
 /**

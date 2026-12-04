@@ -32,6 +32,11 @@ export interface SendEmailOptions {
   subject: string;
   html: string;
   text?: string;
+  attachments?: Array<{
+    filename: string;
+    path: string;
+    cid?: string;
+  }>;
 }
 
 export async function sendEmail(options: SendEmailOptions): Promise<{
@@ -54,6 +59,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<{
       subject: options.subject,
       html: options.html,
       text: options.text,
+      attachments: options.attachments,
     });
     return { ok: true, messageId: info.messageId };
   } catch (err) {

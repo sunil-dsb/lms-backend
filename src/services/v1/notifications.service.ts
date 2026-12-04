@@ -15,6 +15,7 @@ import {
   type Role,
 } from '../../db/schema/employees.schema.ts';
 import { sendEmail } from '../../shared/utils/EmailClient.ts';
+import { renderBaysicsEmail } from '../../templates/emails/base.template.ts';
 import config from '../../config/env.ts';
 
 export interface NotificationPayload {
@@ -50,18 +51,12 @@ function buildEmailHtml(payload: NotificationPayload): string {
       : `${config.frontendBaseUrl}${payload.actionUrl}`
     : config.frontendBaseUrl;
 
-  return `
-    <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #111827;">
-      <h2 style="margin: 0 0 12px; font-size: 18px; color: #111827;">${payload.title}</h2>
-      <p style="margin: 0 0 20px; font-size: 14px; line-height: 1.5; color: #374151;">${payload.message}</p>
-      <a href="${ctaUrl}" style="display: inline-block; padding: 10px 18px; background-color: #2563eb; color: #ffffff; text-decoration: none; border-radius: 6px; font-size: 14px; font-weight: 600;">
-        Open in Baysics LMS
-      </a>
-      <p style="margin: 24px 0 0; font-size: 12px; color: #6b7280;">
-        You received this notification from Baysics LMS (support@baysics.app).
-      </p>
-    </div>
-  `.trim();
+  return renderBaysicsEmail({
+    headline: payload.title,
+    body: payload.message,
+    ctaLabel: 'Open in Baysics LMS',
+    ctaUrl,
+  });
 }
 
 export async function getPreferences(userId: string) {
