@@ -1246,7 +1246,7 @@ export async function unassignCourse(
 }> {
   const employeeIds = Array.from(new Set(input.employeeIds));
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select({
         id: trainingCourses.id,
@@ -1324,8 +1324,44 @@ export async function unassignCourse(
       courseId,
       unassignedCount: employeeIds.length,
       remainingCount: nextUsers.length,
+      _courseTitle: existing.titleEn,
     };
   });
+
+  if (employeeIds.length > 0) {
+    db.select({ userId: employees.userId })
+      .from(employees)
+      .where(inArray(employees.id, employeeIds))
+      .then((rows) => {
+        const userIds = rows
+          .map((r) => r.userId)
+          .filter((id): id is string => Boolean(id));
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(
+          userIds,
+          'course_archived',
+          {
+            title: `Course unassigned: ${result._courseTitle}`,
+            message: `You are no longer assigned to "${result._courseTitle}".`,
+            actionUrl: `/courses`,
+            metadata: { courseId },
+          },
+          { skipEmail: true },
+        );
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId },
+          'Failed to send course_archived notifications',
+        );
+      });
+  }
+
+  return {
+    courseId: result.courseId,
+    unassignedCount: result.unassignedCount,
+    remainingCount: result.remainingCount,
+  };
 }
 
 /**
@@ -1346,7 +1382,7 @@ export async function updateAssignmentDueDates(
 }> {
   const employeeIds = Array.from(new Set(input.employeeIds));
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [course] = await tx
       .select({
         id: trainingCourses.id,
@@ -1429,8 +1465,39 @@ export async function updateAssignmentDueDates(
       courseId,
       dueDate: input.dueDate,
       updatedCount,
+      _courseTitle: course.titleEn,
     };
   });
+
+  if (result.updatedCount > 0 && employeeIds.length > 0) {
+    db.select({ userId: employees.userId })
+      .from(employees)
+      .where(inArray(employees.id, employeeIds))
+      .then((rows) => {
+        const userIds = rows
+          .map((r) => r.userId)
+          .filter((id): id is string => Boolean(id));
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(userIds, 'course_updated', {
+          title: `Due date updated: ${result._courseTitle}`,
+          message: `The due date for "${result._courseTitle}" has been updated to ${result.dueDate}.`,
+          actionUrl: `/courses/${courseId}`,
+          metadata: { courseId, dueDate: result.dueDate },
+        });
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId },
+          'Failed to send course_updated notifications',
+        );
+      });
+  }
+
+  return {
+    courseId: result.courseId,
+    dueDate: result.dueDate,
+    updatedCount: result.updatedCount,
+  };
 }
 
 /**
