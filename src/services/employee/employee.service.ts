@@ -29,7 +29,8 @@ export function normalizeName(name: string): string {
 // Removed uniqueEmployeeName as per user request
 
 // ============================================================================
-// Magic link invite
+import { sendEmail } from '../../shared/utils/EmailClient.ts';
+import { addedToTeamTemplate } from '../../templates/emails/auth.templates.ts';
 // ============================================================================
 
 /**
@@ -63,7 +64,22 @@ export async function sendInviteMagicLink(input: {
   const parsed = new URL(uglyUrl);
   const token = parsed.searchParams.get('token');
 
-  return `${frontendUrl}/${input.languagePref}/invite/token?token=${token}`;
+  const inviteUrl = `${frontendUrl}/${input.languagePref}/invite/token?token=${token}`;
+
+  const tpl = addedToTeamTemplate({
+    restaurantName: 'Baysics',
+    managerName: 'Your manager',
+    appUrl: inviteUrl,
+  });
+
+  await sendEmail({
+    to: input.email,
+    subject: tpl.subject,
+    html: tpl.html,
+    text: `You're on the team! Open Baysics: ${inviteUrl}`,
+  });
+
+  return inviteUrl;
 }
 
 /**

@@ -1,5 +1,6 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import crypto from 'node:crypto';
+import * as notificationsService from '../v1/notifications.service.ts';
 import {
   SQL,
   and,
@@ -1636,6 +1637,44 @@ export async function publishProcedure(
       status: { from: existing.proc.status, to: 'published' },
     },
   });
+
+  // Notify assigned users (or all active employees if none specified)
+  const targetEmpIds = existing.proc.assignUsers ?? [];
+  const empQuery =
+    targetEmpIds.length > 0
+      ? db
+          .select({ userId: employees.userId })
+          .from(employees)
+          .where(inArray(employees.id, targetEmpIds))
+      : db
+          .select({ userId: employees.userId })
+          .from(employees)
+          .where(eq(employees.status, 'active'));
+
+  empQuery
+    .then((rows) => {
+      const userIds = rows
+        .map((r) => r.userId)
+        .filter((uid): uid is string => Boolean(uid));
+      if (userIds.length === 0) return;
+      const type = isFirstPublish ? 'procedure_published' : 'procedure_updated';
+      return notificationsService.notifyMany(userIds, type, {
+        title: isFirstPublish
+          ? `New procedure published: ${existing.proc.titleEn}`
+          : `Procedure updated: ${existing.proc.titleEn}`,
+        message: isFirstPublish
+          ? `"${existing.proc.titleEn}" has been published. Please review it.`
+          : `"${existing.proc.titleEn}" has been updated. Please review the changes.`,
+        actionUrl: `/procedures/${existing.proc.slug}`,
+        metadata: { procedureId: id, slug: existing.proc.slug },
+      });
+    })
+    .catch((err) => {
+      logger.error(
+        { err, procedureId: id },
+        'Failed to send procedure notifications',
+      );
+    });
 
   return publicProcedure({
     ...existing.proc,
