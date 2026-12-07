@@ -371,7 +371,7 @@ async function callOpenAiCompatible(
   };
 
   if (isOpenRouter) {
-    headers['HTTP-Referer'] = 'https://lms.dsbitteam.in';
+    headers['HTTP-Referer'] = 'https://lms.baysics.app';
     headers['X-Title'] = 'LMS Backend';
   }
 

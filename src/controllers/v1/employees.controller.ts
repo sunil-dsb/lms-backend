@@ -40,7 +40,6 @@ import {
   getSupervisorSubordinates,
   getManagerSubordinates,
   updateMyProfileTransaction,
-  completeProfileTransaction,
 } from '../../services/employee/employee.service.ts';
 
 import catchAsync from '../../shared/utils/catchAsync.ts';
@@ -139,7 +138,10 @@ export const createEmployee = catchAsync(
       role: input.accessLevel,
     };
 
-    const { employee: row } = await createEmployeeTransaction(serviceInput, adminId);
+    const { employee: row } = await createEmployeeTransaction(
+      serviceInput,
+      adminId,
+    );
 
     // Send magic link invite email — Better Auth handles token generation.
     const inviteUrl = await sendInviteMagicLink({
@@ -203,6 +205,12 @@ export const listEmployees = catchAsync(
           ),
         );
       }
+    }
+    if (
+      typeof req.query.locationId === 'string' &&
+      req.query.locationId !== 'all'
+    ) {
+      baseConditions.push(eq(employees.locationId, req.query.locationId));
     }
     if (
       typeof req.query.stationId === 'string' &&
@@ -584,7 +592,10 @@ export const updateEmployee = catchAsync(
             },
           );
         }
-        if (parsed.data.accessLevel && parsed.data.accessLevel !== existing.role) {
+        if (
+          parsed.data.accessLevel &&
+          parsed.data.accessLevel !== existing.role
+        ) {
           throw new ApiError(
             'Managers cannot change employee roles.',
             403,
@@ -611,7 +622,9 @@ export const updateEmployee = catchAsync(
     // Map accessLevel to role for the service
     const serviceInput = {
       ...parsed.data,
-      ...(parsed.data.accessLevel !== undefined && { role: parsed.data.accessLevel }),
+      ...(parsed.data.accessLevel !== undefined && {
+        role: parsed.data.accessLevel,
+      }),
     } as Parameters<typeof updateEmployeeTransaction>[1];
 
     const { employee: updated } = await updateEmployeeTransaction(
