@@ -107,29 +107,20 @@ export async function getActiveInviteUrl(
 }
 
 // ============================================================================
-// Employee creation transaction
+// Employee creation transaction (Admin invite - admin fields only)
 // ============================================================================
 
 export interface CreateEmployeeInput {
   name: string;
   email: string;
   locationId: string;
-  role: string;
-  jobIds?: string[] | undefined;
-  stationIds?: string[] | undefined;
+  accessLevel: EmployeeRole; // 'employee' | 'supervisor' | 'manager'
+  startDate: string;
+  hourlyRate?: string | number | null | undefined;
   employeeCode?: string | null | undefined;
   languagePref: LanguagePref;
-  dateOfBirth?: string | null | undefined;
-  fathersName?: string | null | undefined;
-  gender?: string | null | undefined;
-  address?: string | null | undefined;
-  phoneNumber?: string | null | undefined;
-  emergencyContactName?: string | null | undefined;
-  emergencyContactRelation?: string | null | undefined;
-  emergencyContactPhone?: string | null | undefined;
-  startDate?: string | null | undefined;
-  sinNumber?: string | null | undefined;
-  hourlyRate?: string | number | null | undefined;
+  jobIds?: string[] | undefined;
+  stationIds?: string[] | undefined;
   supervisorIds?: string[] | undefined;
   managerIds?: string[] | undefined;
   subordinateIds?: string[] | undefined;
@@ -227,21 +218,24 @@ export async function createEmployeeTransaction(
       employeeCode: input.employeeCode ?? null,
       email: input.email,
       locationId: input.locationId,
-      role: (input.role as EmployeeRole) ?? 'employee',
+      role: input.accessLevel,
       jobIds: input.jobIds ?? [],
       stationIds: input.stationIds ?? [],
       languagePref: input.languagePref,
       status: 'pending',
-      dateOfBirth: input.dateOfBirth ?? null,
-      fathersName: input.fathersName ?? null,
-      gender: input.gender ?? null,
-      address: input.address ?? null,
-      phoneNumber: input.phoneNumber ?? null,
-      emergencyContactName: input.emergencyContactName ?? null,
-      emergencyContactRelation: input.emergencyContactRelation ?? null,
-      emergencyContactPhone: input.emergencyContactPhone ?? null,
-      startDate: input.startDate ?? null,
-      sinNumber: input.sinNumber ?? null,
+      requirePasswordChange: true,
+      profileCompleted: false,
+      // Employee fields - left null initially, filled during profile completion
+      dateOfBirth: null,
+      fathersName: null,
+      gender: null,
+      address: null,
+      phoneNumber: null,
+      emergencyContactName: null,
+      emergencyContactRelation: null,
+      emergencyContactPhone: null,
+      startDate: input.startDate,
+      sinNumber: null,
       hourlyRate: input.hourlyRate != null ? String(input.hourlyRate) : null,
     });
 
@@ -292,7 +286,7 @@ export async function createEmployeeTransaction(
 
     // Optional direct subordinates assignment at creation time
     if (input.subordinateIds && input.subordinateIds.length > 0) {
-      if (input.role === 'supervisor') {
+      if (input.accessLevel === 'supervisor') {
         // Subordinates are kitchen employees
         await tx.insert(employeeSupervisors).values(
           input.subordinateIds.map((empId) => ({
@@ -300,7 +294,7 @@ export async function createEmployeeTransaction(
             supervisorId: employeeId,
           })),
         );
-      } else if (input.role === 'manager') {
+      } else if (input.accessLevel === 'manager') {
         // Subordinates are supervisors
         await tx.insert(supervisorManagers).values(
           input.subordinateIds.map((supId) => ({
@@ -311,12 +305,8 @@ export async function createEmployeeTransaction(
       }
     }
 
-    // Auto-assign any courses that match the employee's location, jobs, or stations
-    try {
-      await syncEmployeeCourses(employeeId, tx);
-    } catch (err) {
-      logger.error({ err }, 'Failed to auto-assign courses to new employee');
-    }
+    // NOTE: Do NOT auto-assign courses here. Wait until profile is completed.
+    // syncEmployeeCourses will be called after profile completion.
 
     void adminId;
 
@@ -335,19 +325,95 @@ export async function createEmployeeTransaction(
 }
 
 // ============================================================================
-// Employee update transaction
+// Employee profile completion transaction (Employee fills their fields)
 // ============================================================================
 
-export interface UpdateEmployeeInput {
-  name: string;
-  email: string;
-  locationId: string;
-  role: string;
-  employeeCode?: string | null | undefined;
-  jobIds?: string[] | undefined;
-  stationIds?: string[] | undefined;
-  languagePref: LanguagePref;
-  status?: EmployeeStatus | undefined;
+export interface CompleteProfileInput {
+  dateOfBirth: string;
+  fathersName?: string | undefined;
+  gender: string;
+  address: string;
+  phoneNumber: string;
+  emergencyContactName: string;
+  emergencyContactRelation: string;
+  emergencyContactPhone: string;
+  sinNumber: string;
+}
+
+export async function completeProfileTransaction(
+  employeeId: string,
+  input: CompleteProfileInput,
+) {
+  return db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({
+        id: employees.id,
+        status: employees.status,
+        profileCompleted: employees.profileCompleted,
+        userId: employees.userId,
+      })
+      .from(employees)
+      .where(eq(employees.id, employeeId))
+      .limit(1);
+
+    if (!existing) {
+      throw new ApiError('Employee not found', 404, true, '', {
+        code: 'EMPLOYEE_NOT_FOUND',
+      });
+    }
+
+    if (existing.profileCompleted) {
+      throw new ApiError('Profile already completed', 409, true, '', {
+        code: 'PROFILE_ALREADY_COMPLETED',
+      });
+    }
+
+    if (existing.status !== 'active') {
+      throw new ApiError('Employee must be active to complete profile', 403, true, '', {
+        code: 'EMPLOYEE_NOT_ACTIVE',
+      });
+    }
+
+    const [updated] = await tx
+      .update(employees)
+      .set({
+        dateOfBirth: input.dateOfBirth,
+        fathersName: input.fathersName ?? null,
+        gender: input.gender,
+        address: input.address,
+        phoneNumber: input.phoneNumber,
+        emergencyContactName: input.emergencyContactName,
+        emergencyContactRelation: input.emergencyContactRelation,
+        emergencyContactPhone: input.emergencyContactPhone,
+        sinNumber: input.sinNumber,
+        profileCompleted: true,
+      })
+      .where(eq(employees.id, employeeId))
+      .returning();
+
+    if (!updated) {
+      throw new ApiError('Failed to complete profile', 500, true, '', {
+        code: 'INTERNAL_ERROR',
+      });
+    }
+
+    // Auto-assign any courses that match the employee's location, jobs, or stations
+    // Now that profile is complete, trigger course assignment
+    try {
+      await syncEmployeeCourses(employeeId, tx);
+    } catch (err) {
+      logger.error({ err }, 'Failed to auto-assign courses after profile completion');
+    }
+
+    return { employee: updated };
+  });
+}
+
+// ============================================================================
+// Employee self-update transaction (Employee edits their own profile fields)
+// ============================================================================
+
+export interface UpdateMyProfileInput {
   dateOfBirth?: string | null | undefined;
   fathersName?: string | null | undefined;
   gender?: string | null | undefined;
@@ -356,9 +422,54 @@ export interface UpdateEmployeeInput {
   emergencyContactName?: string | null | undefined;
   emergencyContactRelation?: string | null | undefined;
   emergencyContactPhone?: string | null | undefined;
-  startDate?: string | null | undefined;
   sinNumber?: string | null | undefined;
+}
+
+export async function updateMyProfileTransaction(
+  employeeId: string,
+  input: UpdateMyProfileInput,
+) {
+  const [updated] = await db
+    .update(employees)
+    .set({
+      ...(input.dateOfBirth !== undefined && { dateOfBirth: input.dateOfBirth }),
+      ...(input.fathersName !== undefined && { fathersName: input.fathersName }),
+      ...(input.gender !== undefined && { gender: input.gender }),
+      ...(input.address !== undefined && { address: input.address }),
+      ...(input.phoneNumber !== undefined && { phoneNumber: input.phoneNumber }),
+      ...(input.emergencyContactName !== undefined && { emergencyContactName: input.emergencyContactName }),
+      ...(input.emergencyContactRelation !== undefined && { emergencyContactRelation: input.emergencyContactRelation }),
+      ...(input.emergencyContactPhone !== undefined && { emergencyContactPhone: input.emergencyContactPhone }),
+      ...(input.sinNumber !== undefined && { sinNumber: input.sinNumber }),
+    })
+    .where(eq(employees.id, employeeId))
+    .returning();
+
+  if (!updated) {
+    throw new ApiError('Employee not found or no changes made', 404, true, '', {
+      code: 'EMPLOYEE_NOT_FOUND',
+    });
+  }
+
+  return { employee: updated };
+}
+
+// ============================================================================
+// Admin update transaction (Admin edits employee - admin fields only)
+// ============================================================================
+
+export interface AdminUpdateEmployeeInput {
+  name?: string;
+  email?: string;
+  locationId?: string;
+  accessLevel?: EmployeeRole;
+  startDate?: string | null | undefined;
   hourlyRate?: string | number | null | undefined;
+  employeeCode?: string | null | undefined;
+  languagePref?: LanguagePref;
+  jobIds?: string[] | undefined;
+  stationIds?: string[] | undefined;
+  status?: EmployeeStatus | undefined;
   supervisorIds?: string[] | undefined;
   managerIds?: string[] | undefined;
   subordinateIds?: string[] | undefined;
@@ -366,7 +477,7 @@ export interface UpdateEmployeeInput {
 
 export async function updateEmployeeTransaction(
   id: string,
-  input: UpdateEmployeeInput,
+  input: AdminUpdateEmployeeInput,
   adminId: string,
 ) {
   return db.transaction(async (tx) => {
@@ -388,16 +499,20 @@ export async function updateEmployeeTransaction(
       });
     }
 
-    const [loc] = await tx
-      .select({ id: locations.id })
-      .from(locations)
-      .where(eq(locations.id, input.locationId))
-      .limit(1);
-    if (!loc)
-      throw new ApiError('Location not found', 400, true, '', {
-        code: 'LOCATION_NOT_FOUND',
-      });
+    // Validate location if provided
+    if (input.locationId) {
+      const [loc] = await tx
+        .select({ id: locations.id })
+        .from(locations)
+        .where(eq(locations.id, input.locationId))
+        .limit(1);
+      if (!loc)
+        throw new ApiError('Location not found', 400, true, '', {
+          code: 'LOCATION_NOT_FOUND',
+        });
+    }
 
+    // Validate stations if provided
     if (input.stationIds && input.stationIds.length > 0) {
       const st = await tx
         .select({ id: stations.id })
@@ -415,6 +530,7 @@ export async function updateEmployeeTransaction(
         );
     }
 
+    // Validate jobs if provided
     if (input.jobIds && input.jobIds.length > 0) {
       const jb = await tx
         .select({ id: jobs.id })
@@ -432,7 +548,8 @@ export async function updateEmployeeTransaction(
         );
     }
 
-    if (input.email !== existing.email) {
+    // Check email uniqueness if changed
+    if (input.email && input.email !== existing.email) {
       const [emailHit] = await tx
         .select({ id: employees.id })
         .from(employees)
@@ -480,10 +597,10 @@ export async function updateEmployeeTransaction(
       }
     }
 
-    const employeeName = normalizeName(input.name);
+    const employeeName = input.name ? normalizeName(input.name) : existing.name;
 
     // Sync updated name to user table if linked
-    if (existing.userId && employeeName !== existing.name) {
+    if (existing.userId && input.name && employeeName !== existing.name) {
       await tx
         .update(user)
         .set({ name: employeeName })
@@ -493,43 +610,19 @@ export async function updateEmployeeTransaction(
     const [updated] = await tx
       .update(employees)
       .set({
-        name: employeeName,
-        email: input.email,
-        locationId: input.locationId,
-        role: (input.role as EmployeeRole) ?? 'employee',
-        ...(input.employeeCode !== undefined && {
-          employeeCode: input.employeeCode,
-        }),
-        jobIds: input.jobIds ?? [],
-        stationIds: input.stationIds ?? [],
-        languagePref: input.languagePref,
-        ...(input.status && { status: input.status }),
-        ...(input.dateOfBirth !== undefined && {
-          dateOfBirth: input.dateOfBirth,
-        }),
-        ...(input.fathersName !== undefined && {
-          fathersName: input.fathersName,
-        }),
-        ...(input.gender !== undefined && { gender: input.gender }),
-        ...(input.address !== undefined && { address: input.address }),
-        ...(input.phoneNumber !== undefined && {
-          phoneNumber: input.phoneNumber,
-        }),
-        ...(input.emergencyContactName !== undefined && {
-          emergencyContactName: input.emergencyContactName,
-        }),
-        ...(input.emergencyContactRelation !== undefined && {
-          emergencyContactRelation: input.emergencyContactRelation,
-        }),
-        ...(input.emergencyContactPhone !== undefined && {
-          emergencyContactPhone: input.emergencyContactPhone,
-        }),
+        ...(input.name !== undefined && { name: employeeName }),
+        ...(input.email !== undefined && { email: input.email }),
+        ...(input.locationId !== undefined && { locationId: input.locationId }),
+        ...(input.accessLevel !== undefined && { role: input.accessLevel }),
         ...(input.startDate !== undefined && { startDate: input.startDate }),
-        ...(input.sinNumber !== undefined && { sinNumber: input.sinNumber }),
         ...(input.hourlyRate !== undefined && {
-          hourlyRate:
-            input.hourlyRate != null ? String(input.hourlyRate) : null,
+          hourlyRate: input.hourlyRate != null ? String(input.hourlyRate) : null,
         }),
+        ...(input.employeeCode !== undefined && { employeeCode: input.employeeCode }),
+        ...(input.languagePref !== undefined && { languagePref: input.languagePref }),
+        ...(input.jobIds !== undefined && { jobIds: input.jobIds ?? [] }),
+        ...(input.stationIds !== undefined && { stationIds: input.stationIds ?? [] }),
+        ...(input.status !== undefined && { status: input.status }),
       })
       .where(eq(employees.id, id))
       .returning();
@@ -592,6 +685,41 @@ export async function updateEmployeeTransaction(
       }
     }
 
+    // Update subordinates if provided (for manager/supervisor role changes)
+    if (input.subordinateIds !== undefined) {
+      const targetRole = input.accessLevel ?? existing.role;
+      
+      if (targetRole === 'supervisor') {
+        // Subordinates are kitchen employees
+        await tx
+          .delete(employeeSupervisors)
+          .where(eq(employeeSupervisors.supervisorId, id));
+        
+        if (input.subordinateIds.length > 0) {
+          await tx.insert(employeeSupervisors).values(
+            input.subordinateIds.map((empId) => ({
+              employeeId: empId,
+              supervisorId: id,
+            })),
+          );
+        }
+      } else if (targetRole === 'manager') {
+        // Subordinates are supervisors
+        await tx
+          .delete(supervisorManagers)
+          .where(eq(supervisorManagers.managerId, id));
+        
+        if (input.subordinateIds.length > 0) {
+          await tx.insert(supervisorManagers).values(
+            input.subordinateIds.map((supId) => ({
+              supervisorId: supId,
+              managerId: id,
+            })),
+          );
+        }
+      }
+    }
+
     void adminId;
 
     if (!updated)
@@ -600,13 +728,16 @@ export async function updateEmployeeTransaction(
       });
 
     // Auto-assign any newly matching courses for updated location, jobs, or stations
-    try {
-      await syncEmployeeCourses(id, tx);
-    } catch (err) {
-      logger.error(
-        { err },
-        'Failed to auto-assign courses to updated employee',
-      );
+    // Only if profile is already completed
+    if (updated.profileCompleted) {
+      try {
+        await syncEmployeeCourses(id, tx);
+      } catch (err) {
+        logger.error(
+          { err },
+          'Failed to auto-assign courses to updated employee',
+        );
+      }
     }
 
     return { employee: updated };

@@ -18,6 +18,8 @@
     "db:seed": "tsx --env-file=development.env scripts/seed.ts",
     "test:e2e": "node tests/e2e/run.mjs",
     "admin:promote": "tsx --env-file=development.env scripts/promote-super-admin.ts",
+    "mail:test": "tsx --env-file=development.env scripts/test-mail.ts",
+    "mail:promo": "tsx --env-file=development.env scripts/send-promo-mail.ts",
     "prepare": "husky"
   },
   "lint-staged": {

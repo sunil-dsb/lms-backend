@@ -2,6 +2,8 @@ import express, { type Router } from 'express';
 import * as employeesController from '../../controllers/v1/employees.controller.ts';
 import { requireAuth } from '../../config/middleware.ts';
 import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
+import { validate } from '../../shared/middleware/validate.ts';
+import { updateMyProfileSchema } from '../../shared/validations/employees.schema.ts';
 
 const employeesRoute: Router = express.Router();
 employeesRoute.use(requireAuth);
@@ -29,6 +31,20 @@ employeesRoute.get(
   '/roles',
   requireRoles(['super_admin', 'manager']),
   employeesController.getOperationalRoles,
+);
+
+// ---- Employee Self-Profile (accessible by any authenticated employee) ------
+employeesRoute.get(
+  '/me/profile',
+  requireRoles(['super_admin', 'manager', 'supervisor', 'employee']),
+  employeesController.getMyProfile,
+);
+
+employeesRoute.patch(
+  '/me/profile',
+  requireRoles(['super_admin', 'manager', 'supervisor', 'employee']),
+  validate(updateMyProfileSchema),
+  employeesController.updateMyProfile,
 );
 
 // ---- Employees CRUD --------------------------------------------------------

@@ -3,8 +3,8 @@ import ApiError from '../../shared/utils/ApiError.ts';
 import type { Request, Response } from 'express';
 import {
   statusEnum,
-  createSchema,
-  updateSchema,
+  adminInviteSchema,
+  adminUpdateSchema,
   idParam,
 } from '../../shared/validations/employees.schema.ts';
 import {
@@ -39,6 +39,8 @@ import {
   updateEmployeeTransaction,
   getSupervisorSubordinates,
   getManagerSubordinates,
+  updateMyProfileTransaction,
+  completeProfileTransaction,
 } from '../../services/employee/employee.service.ts';
 
 import catchAsync from '../../shared/utils/catchAsync.ts';
@@ -84,7 +86,7 @@ export const createEmployee = catchAsync(
       });
     }
 
-    const parsed = createSchema.safeParse(req.body);
+    const parsed = adminInviteSchema.safeParse(req.body);
     if (!parsed.success) {
       throw parsed.error;
     }
@@ -96,7 +98,7 @@ export const createEmployee = catchAsync(
     // 3. supervisor/employee: forbidden
     if (!req.isSuperAdmin) {
       if (req.employee?.role === 'manager') {
-        if (input.role === 'manager') {
+        if (input.accessLevel === 'manager') {
           throw new ApiError(
             'Managers cannot create other managers.',
             403,
@@ -131,7 +133,13 @@ export const createEmployee = catchAsync(
       }
     }
 
-    const { employee: row } = await createEmployeeTransaction(input, adminId);
+    // Map accessLevel to role for the service
+    const serviceInput = {
+      ...input,
+      role: input.accessLevel,
+    };
+
+    const { employee: row } = await createEmployeeTransaction(serviceInput, adminId);
 
     // Send magic link invite email — Better Auth handles token generation.
     const inviteUrl = await sendInviteMagicLink({
@@ -513,7 +521,7 @@ export const updateEmployee = catchAsync(
       });
     }
 
-    const parsed = updateSchema.safeParse(req.body);
+    const parsed = adminUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
       throw parsed.error;
     }
@@ -576,7 +584,7 @@ export const updateEmployee = catchAsync(
             },
           );
         }
-        if (parsed.data.role && parsed.data.role !== existing.role) {
+        if (parsed.data.accessLevel && parsed.data.accessLevel !== existing.role) {
           throw new ApiError(
             'Managers cannot change employee roles.',
             403,
@@ -600,9 +608,15 @@ export const updateEmployee = catchAsync(
       }
     }
 
+    // Map accessLevel to role for the service
+    const serviceInput = {
+      ...parsed.data,
+      ...(parsed.data.accessLevel !== undefined && { role: parsed.data.accessLevel }),
+    } as Parameters<typeof updateEmployeeTransaction>[1];
+
     const { employee: updated } = await updateEmployeeTransaction(
       param.data.id,
-      parsed.data,
+      serviceInput,
       adminId,
     );
 
@@ -629,6 +643,85 @@ export const updateEmployee = catchAsync(
       ApiResponse.success('Employee updated successfully', {
         employee: employeeResponse,
         ...(inviteUrl ? { inviteUrl } : {}),
+      }),
+    );
+  },
+);
+
+// ---------- GET /api/admin/employees/me/profile -------------------------------
+// Employee views their own full profile (all fields)
+export const getMyProfile = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const userId = req.userId || req.employee?.id;
+    if (!userId) {
+      throw new ApiError('Not authenticated', 401, true, '', {
+        code: 'UNAUTHENTICATED',
+      });
+    }
+
+    const [employee] = await db
+      .select()
+      .from(employees)
+      .where(eq(employees.userId, userId))
+      .limit(1);
+
+    if (!employee) {
+      throw new ApiError('Employee not found', 404, true, '', {
+        code: 'EMPLOYEE_NOT_FOUND',
+      });
+    }
+
+    const employeeResponse = await buildEmployeeResponse(
+      employee,
+      undefined,
+      req.isSuperAdmin ? 'super_admin' : req.employee?.role,
+    );
+
+    res.status(200).json(
+      ApiResponse.success('Profile retrieved successfully', {
+        employee: employeeResponse,
+      }),
+    );
+  },
+);
+
+// ---------- PATCH /api/admin/employees/me/profile -----------------------------
+// Employee updates their own profile fields (personal, emergency, SIN only)
+export const updateMyProfile = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const userId = req.userId || req.employee?.id;
+    if (!userId) {
+      throw new ApiError('Not authenticated', 401, true, '', {
+        code: 'UNAUTHENTICATED',
+      });
+    }
+
+    const [employee] = await db
+      .select({ id: employees.id })
+      .from(employees)
+      .where(eq(employees.userId, userId))
+      .limit(1);
+
+    if (!employee) {
+      throw new ApiError('Employee not found', 404, true, '', {
+        code: 'EMPLOYEE_NOT_FOUND',
+      });
+    }
+
+    const { employee: updated } = await updateMyProfileTransaction(
+      employee.id,
+      req.body,
+    );
+
+    const employeeResponse = await buildEmployeeResponse(
+      updated,
+      undefined,
+      req.isSuperAdmin ? 'super_admin' : req.employee?.role,
+    );
+
+    res.status(200).json(
+      ApiResponse.success('Profile updated successfully', {
+        employee: employeeResponse,
       }),
     );
   },

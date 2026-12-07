@@ -32,7 +32,7 @@ export interface LocationCreateInput {
 }
 
 export interface LocationPatchInput {
-  name: string;
+  name?: string;
 }
 
 export async function listLocations(

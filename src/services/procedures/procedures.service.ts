@@ -258,6 +258,104 @@ async function assertValidAssignedEmployees(ids: string[]): Promise<void> {
   }
 }
 
+/**
+ * Employees who can actually see a procedure, so a notification never lands
+ * on someone who cannot open it:
+ *  - a General/kitchen-wide procedure (no stations) → every active employee;
+ *  - a station-scoped procedure → active employees at those stations;
+ *  - plus anyone explicitly assigned to it.
+ * Deduped. Supervisors/managers receive it only when they meet one of the
+ * above (they see procedures through the same station/assignment rules).
+ */
+async function resolveProcedureNotificationUserIds(
+  assignUsers: string[] | null | undefined,
+  stationIds: string[] | null | undefined,
+): Promise<string[]> {
+  const assigneeIds = assignUsers ?? [];
+  const stationIdsArr = stationIds ?? [];
+
+  // General procedure: visible kitchen-wide to every active employee.
+  if (stationIdsArr.length === 0) {
+    const rows = await db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(eq(employees.status, 'active'));
+    return rows
+      .map((r) => r.userId)
+      .filter((id): id is string => Boolean(id));
+  }
+
+  const matches: SQL[] = [
+    sql`${employees.stationIds} && ARRAY[${sql.join(
+      stationIdsArr.map((sid) => sql`${sid}::uuid`),
+      sql`, `,
+    )}]`,
+  ];
+  if (assigneeIds.length > 0) {
+    matches.push(inArray(employees.id, assigneeIds));
+  }
+
+  const rows = await db
+    .select({ userId: employees.userId })
+    .from(employees)
+    .where(and(eq(employees.status, 'active'), or(...matches)!));
+
+  return Array.from(
+    new Set(
+      rows.map((r) => r.userId).filter((id): id is string => Boolean(id)),
+    ),
+  );
+}
+
+/**
+ * Announce an active promo dish to its target audience.
+ *
+ * Fires only when a procedure transitions into an active promo, so re-saving
+ * the promo config does not spam employees. Promos scheduled for a future
+ * start are picked up by the promo-start cron once their window opens.
+ */
+function announcePromoIfActivated(params: {
+  procedureId: string;
+  titleEn: string;
+  slug: string;
+  status: ProcedureStatus | null | undefined;
+  isPromo: boolean | null | undefined;
+  promoStartsAt: Date | null | undefined;
+  promoExpiresAt: Date | null | undefined;
+  promoAudience: 'station' | 'everyone' | null | undefined;
+  assignUsers: string[] | null | undefined;
+  stationIds: string[] | null | undefined;
+  wasPromo: boolean;
+}): void {
+  if (params.status !== 'published') return;
+  const now = Date.now();
+  const start = params.promoStartsAt
+    ? new Date(params.promoStartsAt).getTime()
+    : null;
+  const end = params.promoExpiresAt
+    ? new Date(params.promoExpiresAt).getTime()
+    : null;
+  const isActive =
+    (start === null || start <= now) && (end === null || end > now);
+  if (!params.isPromo || params.wasPromo || !isActive) return;
+
+  notificationsService
+    .notifyPromoAudience({
+      procedureId: params.procedureId,
+      titleEn: params.titleEn,
+      slug: params.slug,
+      promoAudience: params.promoAudience,
+      assignUsers: params.assignUsers,
+      stationIds: params.stationIds,
+    })
+    .catch((err) => {
+      logger.error(
+        { err, procedureId: params.procedureId },
+        'Failed to send promo announcement',
+      );
+    });
+}
+
 export async function createProcedure(
   input: CreateProcedureInput,
   actor: AuditActor & { employeeId: string },
@@ -403,6 +501,48 @@ export async function createProcedure(
       title: { from: null, to: input.titleEn },
       status: { from: null, to: input.status },
     },
+  });
+
+  // A procedure created directly as published (the editor's "Publish Now"
+  // path) never goes through publishProcedure, so announce it here.
+  if (row.proc.status === 'published' && !row.proc.isPromo) {
+    resolveProcedureNotificationUserIds(
+      row.proc.assignUsers,
+      row.proc.stationIds,
+    )
+      .then((userIds) => {
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(userIds, 'procedure_published', {
+          title: `New procedure published: ${row.proc.titleEn}`,
+          message: `"${row.proc.titleEn}" has been published. Please review it.`,
+          actionUrl: `/procedures/${row.proc.slug}`,
+          metadata: {
+            procedureId: id,
+            slug: row.proc.slug,
+            revision: row.proc.contentRevision ?? 1,
+          },
+        });
+      })
+      .catch((err) => {
+        logger.error(
+          { err, procedureId: id },
+          'Failed to send procedure published notifications',
+        );
+      });
+  }
+
+  announcePromoIfActivated({
+    procedureId: id,
+    titleEn: row.proc.titleEn,
+    slug: row.proc.slug,
+    status: row.proc.status,
+    isPromo: row.proc.isPromo,
+    promoStartsAt: row.proc.promoStartsAt,
+    promoExpiresAt: row.proc.promoExpiresAt,
+    promoAudience: row.proc.promoAudience,
+    assignUsers: row.proc.assignUsers,
+    stationIds: row.proc.stationIds,
+    wasPromo: false,
   });
 
   return pub;
@@ -731,6 +871,70 @@ export async function updateProcedure(
     });
   }
 
+  // Notify reviewers + oversight when a live procedure's content changes.
+  //
+  // The dedicated publish route (POST /:id/publish) already notifies on
+  // draft → published, but edits to an *already published* procedure used to
+  // save silently: employees saw the "Review changes" badge on the procedure
+  // yet never received a bell notification.
+  const contentChanged =
+    contentOrQuizChanged || input.createNewVersion === true;
+  const promoJustActivated = Boolean(row.proc.isPromo && !existing.isPromo);
+  if (
+    targetStatus === 'published' &&
+    contentChanged &&
+    !promoJustActivated
+  ) {
+    const wasPublished = existing.status === 'published';
+    const type: 'procedure_published' | 'procedure_updated' = wasPublished
+      ? 'procedure_updated'
+      : 'procedure_published';
+
+    resolveProcedureNotificationUserIds(
+      row.proc.assignUsers,
+      row.proc.stationIds,
+    )
+      .then((userIds) => {
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(userIds, type, {
+          title: wasPublished
+            ? `Procedure updated: ${row.proc.titleEn}`
+            : `New procedure published: ${row.proc.titleEn}`,
+          message: wasPublished
+            ? `"${row.proc.titleEn}" has been updated. Please review the changes.`
+            : `"${row.proc.titleEn}" has been published. Please review it.`,
+          actionUrl: `/procedures/${row.proc.slug}`,
+          metadata: {
+            procedureId: id,
+            slug: row.proc.slug,
+            revision: row.proc.contentRevision ?? 1,
+          },
+        });
+      })
+      .catch((err) => {
+        logger.error(
+          { err, procedureId: id },
+          'Failed to send procedure update notifications',
+        );
+      });
+  }
+
+  // A promo dish gets its own announcement instead of the generic procedure
+  // notification when it first goes live.
+  announcePromoIfActivated({
+    procedureId: id,
+    titleEn: row.proc.titleEn,
+    slug: row.proc.slug,
+    status: row.proc.status,
+    isPromo: row.proc.isPromo,
+    promoStartsAt: row.proc.promoStartsAt,
+    promoExpiresAt: row.proc.promoExpiresAt,
+    promoAudience: row.proc.promoAudience,
+    assignUsers: row.proc.assignUsers,
+    stationIds: row.proc.stationIds,
+    wasPromo: existing.isPromo === true,
+  });
+
   // If requested, also create a new version for any course linking this procedure
   if (input.createNewVersion === true && input.bumpLinkedCourses === true) {
     try {
@@ -1034,12 +1238,11 @@ export async function listProcedures(
       reviewRows.map((review) => [review.procedureId, review.reviewedRevision]),
     );
     for (const [i, row] of rows.entries()) {
-      // Revision 1 is the rollout baseline. Only revisions after deployment
-      // are surfaced as new changes.
-      const reviewedRevision = reviewedByProcedure.get(row.proc.id) ?? 1;
+      const reviewedRevision = reviewedByProcedure.get(row.proc.id);
       const procedure = mapped[i];
       if (procedure) {
         procedure.hasUnreviewedChanges =
+          reviewedRevision !== undefined &&
           (row.proc.contentRevision ?? 1) > reviewedRevision;
       }
     }
@@ -1119,10 +1322,11 @@ export async function getProcedureBySlug(
         ),
       )
       .limit(1);
-    const reviewedRevision = review?.reviewedRevision ?? 1;
+    const reviewedRevision = review?.reviewedRevision;
     pub.hasUnreviewedChanges =
+      reviewedRevision !== undefined &&
       (row.proc.contentRevision ?? 1) > reviewedRevision;
-    if (pub.hasUnreviewedChanges) {
+    if (pub.hasUnreviewedChanges && reviewedRevision !== undefined) {
       const [firstPendingBodyChange] = await db
         .select({
           previousBlocksEn: procedureRevisionHistory.previousBlocksEn,
@@ -1548,6 +1752,20 @@ export async function updateProcedurePromo(
     },
   });
 
+  announcePromoIfActivated({
+    procedureId: id,
+    titleEn: row.proc.titleEn,
+    slug: row.proc.slug,
+    status: row.proc.status,
+    isPromo: row.proc.isPromo,
+    promoStartsAt: row.proc.promoStartsAt,
+    promoExpiresAt: row.proc.promoExpiresAt,
+    promoAudience: row.proc.promoAudience,
+    assignUsers: row.proc.assignUsers,
+    stationIds: row.proc.stationIds,
+    wasPromo: existing.proc.isPromo === true,
+  });
+
   const pub = publicProcedure({ ...row.proc, subcategory: row.subcategory });
   if (row.proc.assignUsers && row.proc.assignUsers.length > 0) {
     pub.assignUsers = await resolveAssignedUsers(row.proc.assignUsers);
@@ -1638,43 +1856,67 @@ export async function publishProcedure(
     },
   });
 
-  // Notify assigned users (or all active employees if none specified)
-  const targetEmpIds = existing.proc.assignUsers ?? [];
-  const empQuery =
-    targetEmpIds.length > 0
-      ? db
-          .select({ userId: employees.userId })
-          .from(employees)
-          .where(inArray(employees.id, targetEmpIds))
-      : db
-          .select({ userId: employees.userId })
-          .from(employees)
-          .where(eq(employees.status, 'active'));
-
-  empQuery
-    .then((rows) => {
-      const userIds = rows
-        .map((r) => r.userId)
-        .filter((uid): uid is string => Boolean(uid));
+  // Notify reviewers + oversight:
+  // - Promo dishes: notify employees/oversight + super_admin (In-app + Email).
+  // - Regular procedures: employees only get "procedure_updated" (not first publish);
+  //   super_admin gets notified on first publish.
+  Promise.all([
+    existing.proc.isPromo || !isFirstPublish
+      ? resolveProcedureNotificationUserIds(
+          existing.proc.assignUsers,
+          existing.proc.stationIds,
+        )
+      : Promise.resolve([] as string[]),
+    existing.proc.isPromo || isFirstPublish
+      ? notificationsService.getSuperAdminUserIds(actor?.userId)
+      : Promise.resolve([] as string[]),
+  ])
+    .then(([audienceUserIds, adminUserIds]) => {
+      const userIds = Array.from(
+        new Set([...audienceUserIds, ...adminUserIds]),
+      ).filter((uid) => uid !== actor?.userId);
       if (userIds.length === 0) return;
-      const type = isFirstPublish ? 'procedure_published' : 'procedure_updated';
+      const type = existing.proc.isPromo
+        ? 'promo_announcement'
+        : isFirstPublish
+          ? 'procedure_published'
+          : 'procedure_updated';
       return notificationsService.notifyMany(userIds, type, {
-        title: isFirstPublish
-          ? `New procedure published: ${existing.proc.titleEn}`
-          : `Procedure updated: ${existing.proc.titleEn}`,
-        message: isFirstPublish
-          ? `"${existing.proc.titleEn}" has been published. Please review it.`
-          : `"${existing.proc.titleEn}" has been updated. Please review the changes.`,
+        title: existing.proc.isPromo
+          ? `New promo dish: ${existing.proc.titleEn}`
+          : isFirstPublish
+            ? `New procedure published: ${existing.proc.titleEn}`
+            : `Procedure updated: ${existing.proc.titleEn}`,
+        message: existing.proc.isPromo
+          ? `"${existing.proc.titleEn}" is now live. Please review it.`
+          : isFirstPublish
+            ? `"${existing.proc.titleEn}" has been published. Please review it.`
+            : `"${existing.proc.titleEn}" has been updated. Please review the changes.`,
         actionUrl: `/procedures/${existing.proc.slug}`,
         metadata: { procedureId: id, slug: existing.proc.slug },
       });
     })
     .catch((err) => {
-      logger.error(
-        { err, procedureId: id },
-        'Failed to send procedure notifications',
-      );
-    });
+        logger.error(
+          { err, procedureId: id },
+          'Failed to send procedure notifications',
+        );
+      });
+
+  // Publishing a promo (draft → live) is the moment it becomes available.
+  announcePromoIfActivated({
+    procedureId: id,
+    titleEn: existing.proc.titleEn,
+    slug: existing.proc.slug,
+    status: 'published',
+    isPromo: existing.proc.isPromo,
+    promoStartsAt: existing.proc.promoStartsAt,
+    promoExpiresAt: existing.proc.promoExpiresAt,
+    promoAudience: existing.proc.promoAudience,
+    assignUsers: existing.proc.assignUsers,
+    stationIds: existing.proc.stationIds,
+    wasPromo: false,
+  });
 
   return publicProcedure({
     ...existing.proc,

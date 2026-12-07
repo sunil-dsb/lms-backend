@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   notifications,
@@ -45,11 +45,22 @@ function getCategoryPreferenceKey(
 }
 
 function buildEmailHtml(payload: NotificationPayload): string {
-  const ctaUrl = payload.actionUrl
-    ? payload.actionUrl.startsWith('http')
-      ? payload.actionUrl
-      : `${config.frontendBaseUrl}${payload.actionUrl}`
-    : config.frontendBaseUrl;
+  let ctaUrl = config.frontendBaseUrl;
+  if (payload.actionUrl) {
+    if (/^https?:\/\//i.test(payload.actionUrl)) {
+      ctaUrl = payload.actionUrl;
+    } else {
+      const actionPath = payload.actionUrl.startsWith('/')
+        ? payload.actionUrl
+        : `/${payload.actionUrl}`;
+      const localizedPath = actionPath.startsWith('/courses')
+        ? `/en/employee/training${actionPath.slice('/courses'.length)}`
+        : actionPath.startsWith('/procedures')
+          ? `/en/procedures${actionPath.slice('/procedures'.length)}`
+          : `/en${actionPath}`;
+      ctaUrl = `${config.frontendBaseUrl}${localizedPath}`;
+    }
+  }
 
   return renderBaysicsEmail({
     headline: payload.title,
@@ -309,4 +320,127 @@ export async function broadcastPromo({
   );
 
   return { sentToCount: targetUserIds.length };
+}
+
+/**
+ * Resolve the audience for a promo-procedure announcement and deliver it.
+ *
+ * Shared by the procedure save paths (create / edit / promo config) and the
+ * promo-start cron so every route targets the same people:
+ *  - `promoAudience === 'everyone'`, or no audience at all → all active staff;
+ *  - otherwise → explicitly assigned employees plus employees at the promo's
+ *    stations.
+ * Only employees who can actually see the promo are notified.
+ */
+export async function notifyPromoAudience({
+  procedureId,
+  titleEn,
+  slug,
+  promoAudience,
+  assignUsers,
+  stationIds,
+}: {
+  procedureId: string;
+  titleEn: string;
+  slug: string;
+  promoAudience?: 'station' | 'everyone' | null | undefined;
+  assignUsers?: string[] | null | undefined;
+  stationIds?: string[] | null | undefined;
+}) {
+  const assigneeIds = assignUsers ?? [];
+  const stationIdsArr = stationIds ?? [];
+  const kitchenWide =
+    promoAudience === 'everyone' ||
+    (assigneeIds.length === 0 && stationIdsArr.length === 0);
+
+  let rows: { userId: string | null }[];
+  if (kitchenWide) {
+    rows = await db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(eq(employees.status, 'active'));
+  } else {
+    const matches: SQL[] = [];
+    if (assigneeIds.length > 0) {
+      matches.push(inArray(employees.id, assigneeIds));
+    }
+    if (stationIdsArr.length > 0) {
+      matches.push(
+        sql`${employees.stationIds} && ARRAY[${sql.join(
+          stationIdsArr.map((sid) => sql`${sid}::uuid`),
+          sql`, `,
+        )}]`,
+      );
+    }
+    rows = await db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(and(eq(employees.status, 'active'), or(...matches)!));
+  }
+
+  const uniqueIds = Array.from(
+    new Set(
+      rows.map((r) => r.userId).filter((id): id is string => Boolean(id)),
+    ),
+  );
+  if (uniqueIds.length === 0) return { sentToCount: 0 };
+
+  await notifyMany(uniqueIds, 'promo_announcement', {
+    title: `New promo: ${titleEn}`,
+    message: `"${titleEn}" is now available. Take a look!`,
+    actionUrl: `/procedures/${slug}`,
+    metadata: { procedureId, promo: true },
+  });
+  return { sentToCount: uniqueIds.length };
+}
+
+/** True when a promo-procedure announcement was already delivered. */
+export async function hasPromoAnnouncement(
+  procedureId: string,
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: notifications.id })
+    .from(notifications)
+    .where(
+      and(
+        eq(notifications.type, 'promo_announcement'),
+        sql`${notifications.metadata}->>'procedureId' = ${procedureId}`,
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
+}
+
+/** Resolve active super_admin userIds (optionally excluding the actor). */
+export async function getSuperAdminUserIds(
+  excludeUserId?: string,
+): Promise<string[]> {
+  const rows = await db
+    .select({ id: user.id })
+    .from(user)
+    .where(eq(user.role, 'super_admin'));
+  return rows
+    .map((r) => r.id)
+    .filter((id): id is string => Boolean(id) && id !== excludeUserId);
+}
+
+/** Resolve active location manager userIds (optionally excluding the actor). */
+export async function getLocationManagerUserIds(
+  locationId: string,
+  excludeUserId?: string,
+): Promise<string[]> {
+  const rows = await db
+    .select({ userId: employees.userId })
+    .from(employees)
+    .where(
+      and(
+        eq(employees.role, 'manager'),
+        eq(employees.locationId, locationId),
+        eq(employees.status, 'active'),
+        sql`${employees.userId} IS NOT NULL`,
+      ),
+    );
+  return rows
+    .map((r) => r.userId)
+    .filter((id): id is string => Boolean(id) && id !== excludeUserId);
 }

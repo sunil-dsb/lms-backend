@@ -1,8 +1,19 @@
 import cron from 'node-cron';
-import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+} from 'drizzle-orm';
 import { db } from '../db/client.ts';
 import { trainingCourseAssignments } from '../db/schema/training-course-assignments.schema.ts';
 import { trainingCourses } from '../db/schema/training-courses.schema.ts';
+import { procedures } from '../db/schema/procedures.schema.ts';
 import {
   employees,
   employeeSupervisors,
@@ -222,12 +233,68 @@ export async function runDueAndOverdueNotifications(): Promise<void> {
   }
 }
 
+/**
+ * Announce scheduled promo dishes once their start time arrives.
+ *
+ * Immediate promos are announced at save time; this job covers promos that
+ * were scheduled ahead of time. It looks at promos that started in the last
+ * hour and skips any that already produced an in-app announcement (deduped by
+ * notification metadata), so restarts and overlapping runs are safe.
+ */
+export async function runPromoStartAnnouncements(): Promise<void> {
+  const now = new Date();
+  const windowStart = new Date(now.getTime() - 60 * 60 * 1000);
+
+  const promos = await db
+    .select({
+      id: procedures.id,
+      titleEn: procedures.titleEn,
+      slug: procedures.slug,
+      promoAudience: procedures.promoAudience,
+      assignUsers: procedures.assignUsers,
+      stationIds: procedures.stationIds,
+    })
+    .from(procedures)
+    .where(
+      and(
+        eq(procedures.isPromo, true),
+        eq(procedures.status, 'published'),
+        isNotNull(procedures.promoStartsAt),
+        lte(procedures.promoStartsAt, now),
+        gte(procedures.promoStartsAt, windowStart),
+        or(
+          isNull(procedures.promoExpiresAt),
+          gt(procedures.promoExpiresAt, now),
+        ),
+      ),
+    );
+
+  for (const promo of promos) {
+    if (await notificationsService.hasPromoAnnouncement(promo.id)) continue;
+    await notificationsService.notifyPromoAudience({
+      procedureId: promo.id,
+      titleEn: promo.titleEn,
+      slug: promo.slug,
+      promoAudience: promo.promoAudience,
+      assignUsers: promo.assignUsers,
+      stationIds: promo.stationIds,
+    });
+  }
+}
+
 export function startNotificationCron(): void {
   // Run daily at 08:00 AM server time
   cron.schedule('0 8 * * *', () => {
     logger.info('Running daily due-soon and overdue notifications cron');
     runDueAndOverdueNotifications().catch((err) => {
       logger.error({ err }, 'Notification cron job failed');
+    });
+  });
+
+  // Every 10 minutes: announce scheduled promos whose start time has arrived.
+  cron.schedule('*/10 * * * *', () => {
+    runPromoStartAnnouncements().catch((err) => {
+      logger.error({ err }, 'Promo start announcement job failed');
     });
   });
 }

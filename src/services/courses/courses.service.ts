@@ -35,6 +35,7 @@ import {
   type TrainingCourseStatus,
 } from '../../db/index.ts';
 import { logger } from '../../config/logger.ts';
+import * as notificationsService from '../v1/notifications.service.ts';
 import {
   recordAudit,
   diffChanges,
@@ -523,7 +524,7 @@ export async function updateCourse(
   if (input.chapters && input.chapters.length > 0) {
     await assertChaptersHaveQuizQuestions(input.chapters);
   }
-  return await db.transaction(async (tx) => {
+  const transactionResult = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select()
       .from(trainingCourses)
@@ -854,11 +855,60 @@ export async function updateCourse(
     }
 
     return {
-      ...updatedCourse,
-      contentRevision,
-      chapters: currentChapters,
+      course: {
+        ...updatedCourse,
+        contentRevision,
+        chapters: currentChapters,
+      },
+      notifyContentUpdate: courseContentChanged && hasAssignedEmployees,
     };
   });
+
+  const savedCourse = transactionResult.course;
+
+  // Notify current assignees when course content or chapters actually changed.
+  // Due-date changes are handled separately in updateAssignmentDueDates().
+  // Courses have no draft state (always 'published' or 'archived'), so any
+  // content edit to a live course is visible to learners immediately.
+  if (transactionResult.notifyContentUpdate) {
+    db.select({ userId: employees.userId })
+      .from(trainingCourseAssignments)
+      .innerJoin(
+        employees,
+        eq(trainingCourseAssignments.employeeId, employees.id),
+      )
+      .where(eq(trainingCourseAssignments.courseId, id))
+      .then((rows) => {
+        const userIds = rows
+          .map((r) => r.userId)
+          .filter((uid): uid is string => Boolean(uid));
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(
+          userIds,
+          'course_updated',
+          {
+            title: `Course updated: ${savedCourse.titleEn}`,
+            message: `"${savedCourse.titleEn}" has been updated. Please review the changes.`,
+            actionUrl: `/courses/${id}`,
+            metadata: {
+              courseId: id,
+              contentRevision: savedCourse.contentRevision,
+            },
+          },
+          {
+            idempotencyKey: `course_content_update:${id}:${savedCourse.contentRevision}`,
+          },
+        );
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId: id },
+          'Failed to send course content update notifications',
+        );
+      });
+  }
+
+  return savedCourse;
 }
 
 /** Every saved course chapter must resolve to a quiz containing at least one question. */
@@ -915,6 +965,18 @@ export async function archiveCourse(
   id: string,
   actor: AuditActor,
 ): Promise<TrainingCourse> {
+  const [existing] = await db
+    .select({ status: trainingCourses.status })
+    .from(trainingCourses)
+    .where(eq(trainingCourses.id, id))
+    .limit(1);
+
+  if (!existing) {
+    throw new ApiError('Training course not found', 404, true, '', {
+      code: 'COURSE_NOT_FOUND',
+    });
+  }
+
   const [course] = await db
     .update(trainingCourses)
     .set({
@@ -937,8 +999,44 @@ export async function archiveCourse(
     itemId: id,
     itemName: course.titleEn,
     action: 'archive',
-    changes: { status: { from: 'published', to: 'archived' } },
+    changes: { status: { from: existing.status, to: 'archived' } },
   });
+
+  // Tell current assignees the course is no longer available. Only when the
+  // status actually changes — re-archiving an archived course is a no-op.
+  if (existing.status !== 'archived') {
+    db.select({ userId: employees.userId })
+      .from(trainingCourseAssignments)
+      .innerJoin(
+        employees,
+        eq(trainingCourseAssignments.employeeId, employees.id),
+      )
+      .where(eq(trainingCourseAssignments.courseId, id))
+      .then((rows) => {
+        const userIds = rows
+          .map((r) => r.userId)
+          .filter((uid): uid is string => Boolean(uid));
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(
+          userIds,
+          'course_archived',
+          {
+            title: `Course archived: ${course.titleEn}`,
+            message: `"${course.titleEn}" has been archived and is no longer available.`,
+            actionUrl: '/courses',
+            metadata: { courseId: id },
+          },
+          { skipEmail: true },
+        );
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId: id },
+          'Failed to send course archived notifications',
+        );
+      });
+  }
+
   return course;
 }
 

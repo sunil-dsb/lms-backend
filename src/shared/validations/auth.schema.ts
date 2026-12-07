@@ -87,6 +87,15 @@ export const resetPasswordWithOtpSchema = z.strictObject({
   password: newPasswordField,
 });
 
+/**
+ * Profile completion schema - employee fills personal/emergency/SIN details
+ * after setting password. Password is optional (already set via set-password).
+ */
+export { completeProfileSchema } from './employees.schema.ts';
+import type { z as zType } from 'zod';
+import { completeProfileSchema as _completeProfileSchema } from './employees.schema.ts';
+export type CompleteProfileInput = zType.infer<typeof _completeProfileSchema>;
+
 export type LoginInput = z.infer<typeof loginSchema>;
 export type SetPasswordInput = z.infer<typeof setPasswordSchema>;
 export type SignUpInput = z.infer<typeof signUpSchema>;

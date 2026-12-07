@@ -477,6 +477,7 @@ export async function syncEmployeeCourses(
   const [emp] = await runner
     .select({
       id: employees.id,
+      userId: employees.userId,
       locationId: employees.locationId,
       jobIds: employees.jobIds,
       stationIds: employees.stationIds,
@@ -492,6 +493,7 @@ export async function syncEmployeeCourses(
 
   type CourseRow = {
     id: string;
+    titleEn: string;
     contentRevision: number;
     assignUsers: string[] | null;
     stationIds: string[] | null;
@@ -502,6 +504,7 @@ export async function syncEmployeeCourses(
   const allCourses: CourseRow[] = await runner
     .select({
       id: trainingCourses.id,
+      titleEn: trainingCourses.titleEn,
       contentRevision: trainingCourses.contentRevision,
       assignUsers: trainingCourses.assignUsers,
       stationIds: trainingCourses.stationIds,
@@ -576,7 +579,8 @@ export async function syncEmployeeCourses(
     return 0;
   }
 
-  let newlyAssignedCount = 0;
+  const newlyAssigned: Array<{ id: string; title: string; dueDate: string }> =
+    [];
 
   for (const course of coursesToAssign) {
     const [durationSource] = await runner
@@ -613,7 +617,7 @@ export async function syncEmployeeCourses(
       .orderBy(asc(trainingChapters.number))
       .limit(1);
 
-    await runner
+    const [insertedAssignment] = await runner
       .insert(trainingCourseAssignments)
       .values({
         courseId: course.id,
@@ -628,7 +632,8 @@ export async function syncEmployeeCourses(
           trainingCourseAssignments.courseId,
           trainingCourseAssignments.employeeId,
         ],
-      });
+      })
+      .returning({ courseId: trainingCourseAssignments.courseId });
 
     const currentUsers = course.assignUsers || [];
     if (!currentUsers.includes(employeeId)) {
@@ -641,10 +646,66 @@ export async function syncEmployeeCourses(
         .where(eq(trainingCourses.id, course.id));
     }
 
-    newlyAssignedCount++;
+    // Only count (and later notify) rows we actually inserted — a concurrent
+    // request may have assigned the same course first, in which case the
+    // conflict returns no row and the other request owns the notification.
+    if (insertedAssignment) {
+      newlyAssigned.push({
+        id: course.id,
+        title: course.titleEn,
+        dueDate: dueDateStr,
+      });
+    }
   }
 
-  return newlyAssignedCount;
+  // Tell the employee about the newly auto-assigned courses (in-app + email,
+  // respecting their notification preferences). Fire-and-forget: sync runs
+  // inside request handlers and transactions, so a slow email must never block
+  // the response or hold the transaction open. This is the last step before
+  // commit in every caller, so a rollback here is only a lost notification.
+  const userId = emp.userId;
+  const [firstCourse] = newlyAssigned;
+  if (userId && firstCourse) {
+    const courseIds = newlyAssigned.map((c) => c.id);
+    const payload =
+      newlyAssigned.length === 1
+        ? {
+            title: `New course assigned: ${firstCourse.title}`,
+            message: `You have been assigned "${firstCourse.title}" (due ${firstCourse.dueDate}).`,
+            actionUrl: `/courses/${firstCourse.id}`,
+            metadata: {
+              courseIds,
+              dueDate: firstCourse.dueDate,
+              autoAssigned: true,
+            },
+          }
+        : {
+            title: `${newlyAssigned.length} new courses assigned`,
+            message: `You have been assigned ${newlyAssigned.length} new courses. Open your training to review them.`,
+            actionUrl: '/courses',
+            metadata: { courseIds, autoAssigned: true },
+          };
+
+    void notificationsService
+      .notify(
+        userId,
+        'course_assigned',
+        payload,
+        {
+          idempotencyKey: `auto_assign:${employeeId}:${[...courseIds]
+            .sort()
+            .join('.')}`,
+        },
+      )
+      .catch((err: unknown) => {
+        logger.error(
+          { err, employeeId },
+          'Failed to send auto-assignment notifications',
+        );
+      });
+  }
+
+  return newlyAssigned.length;
 }
 
 /** Backward-compatible alias for existing callers. */
