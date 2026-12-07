@@ -197,6 +197,12 @@ export const listEmployees = catchAsync(
       }
     }
     if (
+      typeof req.query.locationId === 'string' &&
+      req.query.locationId !== 'all'
+    ) {
+      baseConditions.push(eq(employees.locationId, req.query.locationId));
+    }
+    if (
       typeof req.query.stationId === 'string' &&
       req.query.stationId !== 'all'
     ) {
