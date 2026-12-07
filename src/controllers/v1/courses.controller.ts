@@ -151,6 +151,29 @@ export const getMyTrainingCourse = catchAsync(
   },
 );
 
+// POST /api/v1/courses/my-training/:courseId/review
+export const markMyTrainingCourseReviewed = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const courseId = uuidParamSchema.safeParse(req.params.courseId);
+    const body = z
+      .object({ revision: z.number().int().positive() })
+      .safeParse(req.body);
+    if (!courseId.success || !body.success) {
+      throw new ApiError('Invalid course review request', 400, true, '', {
+        code: 'INVALID_INPUT',
+      });
+    }
+    const result = await courseAssignmentsService.markEmployeeCourseReviewed(
+      courseId.data,
+      requireEmployeeId(req),
+      body.data.revision,
+    );
+    res
+      .status(200)
+      .json(ApiResponse.success('Course changes marked as reviewed', result));
+  },
+);
+
 // GET /api/v1/courses/:id
 export const getCourse = catchAsync(
   async (req: Request, res: Response): Promise<void> => {
@@ -181,6 +204,25 @@ export const getCourse = catchAsync(
     res.status(200).json(
       ApiResponse.success('Training course retrieved successfully', {
         course,
+      }),
+    );
+  },
+);
+
+// GET /api/v1/courses/:id/versions
+export const getCourseVersions = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const idValidation = uuidParamSchema.safeParse(req.params.id);
+    if (!idValidation.success) {
+      throw new ApiError('Invalid course id format', 400, true, '', {
+        code: 'INVALID_INPUT',
+      });
+    }
+
+    const versions = await coursesService.getCourseVersions(idValidation.data);
+    res.status(200).json(
+      ApiResponse.success('Course versions retrieved successfully', {
+        versions,
       }),
     );
   },
@@ -303,6 +345,37 @@ export const deleteCourse = catchAsync(
   },
 );
 
+// POST /api/v1/courses/:id/assignment-readiness
+export const checkAssignmentReadiness = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const idValidation = uuidParamSchema.safeParse(req.params.id);
+    if (!idValidation.success) {
+      throw new ApiError('Invalid course id format', 400, true, '', {
+        code: 'INVALID_INPUT',
+      });
+    }
+
+    const employeeIds = Array.isArray(req.body?.employeeIds)
+      ? req.body.employeeIds
+      : [];
+
+    const result =
+      await courseAssignmentsService.checkCourseAssignmentReadiness(
+        idValidation.data,
+        employeeIds,
+      );
+
+    res
+      .status(200)
+      .json(
+        ApiResponse.success(
+          'Assignment readiness evaluated successfully',
+          result,
+        ),
+      );
+  },
+);
+
 // POST /api/v1/courses/:id/assign
 export const assignCourse = catchAsync(
   async (req: Request, res: Response): Promise<void> => {
@@ -320,7 +393,10 @@ export const assignCourse = catchAsync(
         req.body?.userIds ||
         (Array.isArray(req.body) ? req.body : []),
       stationIds: req.body?.stationIds,
+      locationIds: req.body?.locationIds,
+      jobIds: req.body?.jobIds,
       dueDate: req.body?.dueDate,
+      dueDays: req.body?.dueDays,
       mode: req.body?.mode || 'add',
       isRequired: req.body?.isRequired,
     };
@@ -500,7 +576,6 @@ export const exportTrainingProgress = catchAsync(
       'overdue',
       'not_started',
       'due_soon',
-      'restricted',
     ] as const;
     if (
       rawStatus !== undefined &&
@@ -560,7 +635,6 @@ export const getTrainingProgress = catchAsync(
       'overdue',
       'not_started',
       'due_soon',
-      'restricted',
     ] as const;
     if (
       rawStatus !== undefined &&

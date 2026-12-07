@@ -8,7 +8,6 @@ import {
   trainingCourseAssignments,
   trainingCourses,
 } from '../../db/index.ts';
-import { getEmployeeRequiredTrainingStatus } from './course-assignments.service.ts';
 
 export async function getCourseProgress(courseId: string, employeeId: string) {
   const [assignment] = await db
@@ -22,7 +21,6 @@ export async function getCourseProgress(courseId: string, employeeId: string) {
       currentChapterTitleEn: trainingChapters.titleEn,
       currentChapterTitleEs: trainingChapters.titleEs,
       courseCompletedAt: trainingCourseAssignments.courseCompletedAt,
-      isRequired: trainingCourseAssignments.isRequired,
     })
     .from(trainingCourseAssignments)
     .innerJoin(
@@ -48,23 +46,6 @@ export async function getCourseProgress(courseId: string, employeeId: string) {
     });
   }
 
-  if (!assignment.isRequired) {
-    const requiredTraining =
-      await getEmployeeRequiredTrainingStatus(employeeId);
-    if (requiredTraining.isRestricted) {
-      throw new ApiError(
-        'Complete required training before opening other courses',
-        403,
-        true,
-        '',
-        {
-          code: 'COURSE_LOCKED_BY_REQUIRED_TRAINING',
-          details: requiredTraining,
-        },
-      );
-    }
-  }
-
   return assignment;
 }
 
@@ -80,7 +61,6 @@ export async function completeCurrentChapter(
         id: trainingCourseAssignments.id,
         currentChapterId: trainingCourseAssignments.currentChapterId,
         courseCompletedAt: trainingCourseAssignments.courseCompletedAt,
-        isRequired: trainingCourseAssignments.isRequired,
       })
       .from(trainingCourseAssignments)
       .innerJoin(
@@ -100,22 +80,6 @@ export async function completeCurrentChapter(
       throw new ApiError('Course assignment not found', 404, true, '', {
         code: 'COURSE_ASSIGNMENT_NOT_FOUND',
       });
-    }
-    if (!assignment.isRequired) {
-      const requiredTraining =
-        await getEmployeeRequiredTrainingStatus(employeeId);
-      if (requiredTraining.isRestricted) {
-        throw new ApiError(
-          'Complete required training before opening other courses',
-          403,
-          true,
-          '',
-          {
-            code: 'COURSE_LOCKED_BY_REQUIRED_TRAINING',
-            details: requiredTraining,
-          },
-        );
-      }
     }
     if (assignment.courseCompletedAt) {
       throw new ApiError('Course is already complete', 409, true, '', {
@@ -184,11 +148,33 @@ export async function completeCurrentChapter(
       .limit(1);
 
     const completedAt = new Date();
+    let courseVersion: number | null = null;
+    let courseContentRevision: number | null = null;
+    if (!nextChapter) {
+      const [crs] = await tx
+        .select({
+          version: trainingCourses.version,
+          contentRevision: trainingCourses.contentRevision,
+        })
+        .from(trainingCourses)
+        .where(eq(trainingCourses.id, courseId))
+        .limit(1);
+      courseVersion = crs?.version ?? 1;
+      courseContentRevision = crs?.contentRevision ?? 1;
+    }
+
     await tx
       .update(trainingCourseAssignments)
       .set({
         currentChapterId: nextChapter?.id ?? null,
         courseCompletedAt: nextChapter ? null : completedAt,
+        ...(nextChapter
+          ? {}
+          : {
+              needsRetake: false,
+              completedVersion: courseVersion,
+              reviewedRevision: courseContentRevision ?? 1,
+            }),
       })
       .where(
         and(
@@ -210,13 +196,7 @@ export async function completeCurrentChapter(
  * Aggregated training progress for Admin Progress tab (`/admin/training/progress`).
  */
 export interface TrainingProgressOptions {
-  status?:
-    | 'complete'
-    | 'in_progress'
-    | 'overdue'
-    | 'not_started'
-    | 'due_soon'
-    | 'restricted';
+  status?: 'complete' | 'in_progress' | 'overdue' | 'not_started' | 'due_soon';
   groupBy?: 'employee' | 'course';
   page?: number;
   limit?: number;
@@ -454,25 +434,13 @@ export async function getTrainingProgress(
     const hasStarted = emp.assignments.some((a) => a.isStarted);
     const allDone =
       emp.coursesTotal > 0 && emp.coursesDone === emp.coursesTotal;
-
-    const isRestricted = emp.assignments.some(
-      (a) => a.isRequired && a.isOverdue && !a.isOverridden,
+    const isOverridden = emp.assignments.some(
+      (a) => a.isRequired && a.isOverdue && a.isOverridden,
     );
-    const isOverridden =
-      !isRestricted &&
-      emp.assignments.some(
-        (a) => a.isRequired && a.isOverdue && a.isOverridden,
-      );
 
     const status:
-      | 'complete'
-      | 'in_progress'
-      | 'overdue'
-      | 'not_started'
-      | 'due_soon'
-      | 'restricted' = isRestricted
-      ? 'restricted'
-      : allDone
+      'complete' | 'in_progress' | 'overdue' | 'not_started' | 'due_soon' =
+      allDone
         ? 'complete'
         : hasOverdue
           ? 'overdue'
@@ -491,7 +459,6 @@ export async function getTrainingProgress(
       coursesTotal: emp.coursesTotal,
       requiredCoursesDone: emp.requiredDone,
       requiredCoursesTotal: emp.requiredTotal,
-      isRestricted,
       isOverridden,
       hasOverdue,
       currentCourse: current ? current.course : null,
@@ -543,24 +510,15 @@ export async function getTrainingProgress(
     };
   });
 
-  const restricted = employeesList.filter((e) => e.isRestricted).length;
-
   let filteredEmployees = options.status
-    ? options.status === 'restricted'
-      ? employeesList.filter((employee) => employee.isRestricted)
-      : options.status === 'overdue'
-        ? employeesList.filter(
-            (employee) =>
-              employee.status === 'overdue' ||
-              employee.isRestricted ||
-              employee.hasOverdue,
-          )
-        : employeesList.filter((employee) => employee.status === options.status)
+    ? options.status === 'overdue'
+      ? employeesList.filter(
+          (employee) => employee.status === 'overdue' || employee.hasOverdue,
+        )
+      : employeesList.filter((employee) => employee.status === options.status)
     : employeesList;
   let filteredCourses = options.status
-    ? options.status === 'restricted'
-      ? []
-      : coursesList.filter((course) => course.status === options.status)
+    ? coursesList.filter((course) => course.status === options.status)
     : coursesList;
 
   // Group tab counts reflect the selected status, independent of the search
@@ -615,7 +573,6 @@ export async function getTrainingProgress(
       overdue,
       notStarted,
       dueSoon,
-      restricted,
     },
     counts,
     employees: filteredEmployees,
@@ -681,7 +638,6 @@ export async function exportTrainingProgressCsv(
         'Email',
         'Station',
         'Compliance Status',
-        'Is Restricted (Locked)',
         'Active Manager Override',
         'Required Courses Completed',
         'Required Courses Total',
@@ -705,7 +661,6 @@ export async function exportTrainingProgressCsv(
           e.email || '',
           e.station,
           e.status,
-          e.isRestricted ? 'YES' : 'NO',
           e.isOverridden ? 'YES' : 'NO',
           e.requiredCoursesDone ?? 0,
           e.requiredCoursesTotal ?? 0,

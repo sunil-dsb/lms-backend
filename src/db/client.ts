@@ -18,7 +18,7 @@ const isProd = config.env === 'production';
 // ---------------------------------------------------------------------------
 export const sql = postgres(url, {
   max: isProd ? 20 : 10, // total connections per process
-  idle_timeout: 30, // close connections idle longer than this (s)
+  idle_timeout: 300, // keep connections alive for 5 min (prevents 15s cold connects)
   connect_timeout: 30, // fail connect() if it takes longer (s) - Neon can take 20s to wake up
   max_lifetime: 60 * 30, // recycle connections every 30 min (s) — avoids stale TCP
   ssl: 'require', // Neon requires SSL

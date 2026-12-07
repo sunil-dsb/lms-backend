@@ -2,7 +2,7 @@ import * as dotenv from 'dotenv';
 import { z } from 'zod';
 
 dotenv.config({ path: 'development.env' });
-
+// url change
 const envVarsSchema = z.object({
   NODE_ENV: z
     .enum(['development', 'production', 'test'])

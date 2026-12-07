@@ -5,6 +5,7 @@ import {
   and,
   desc,
   eq,
+  gt,
   inArray,
   sql,
   count,
@@ -17,7 +18,13 @@ import {
   type PaginatedResult,
 } from '../../shared/utils/pagination.ts';
 import { db } from '../../db/client.ts';
-import { procedures, quiz, type ProcedureStatus } from '../../db/index.ts';
+import {
+  procedures,
+  procedureReviews,
+  procedureRevisionHistory,
+  quiz,
+  type ProcedureStatus,
+} from '../../db/index.ts';
 
 import { logger } from '../../config/logger.ts';
 import {
@@ -37,6 +44,8 @@ import { subcategories } from '../../db/subcategories.schema.ts';
 import { categories } from '../../db/categories.schema.ts';
 import { stations } from '../../db/stations.schema.ts';
 import { employees } from '../../db/employee.schema.ts';
+import { trainingChapters } from '../../db/schema/training-chapters.schema.ts';
+import { updateCourse } from '../courses/courses.service.ts';
 import {
   publicSubcategory,
   type PublicSubcategory,
@@ -72,6 +81,15 @@ export interface PublicProcedure {
   promoAudience: 'station' | 'everyone';
   status: ProcedureStatus;
   previousStatus: ProcedureStatus | null;
+  version?: number;
+  contentRevision: number;
+  hasUnreviewedChanges?: boolean;
+  rootProcedureId?: string | null;
+  showInListing?: boolean;
+  changeSummaryEn?: string | null;
+  changeSummaryEs?: string | null;
+  previousBodyEn?: ProcedureBody | null;
+  previousBodyEs?: ProcedureBody | null;
   bodyEn?: ProcedureBody;
   bodyEs?: ProcedureBody;
   createdBy: string | null;
@@ -129,6 +147,12 @@ export function publicProcedure(
     promoAudience: (p.promoAudience as 'station' | 'everyone') ?? 'station',
     status: p.status,
     previousStatus: (p.previousStatus as ProcedureStatus) ?? null,
+    version: p.version ?? 1,
+    contentRevision: p.contentRevision ?? 1,
+    rootProcedureId: p.rootProcedureId ?? null,
+    showInListing: p.showInListing ?? true,
+    changeSummaryEn: p.changeSummaryEn ?? null,
+    changeSummaryEs: p.changeSummaryEs ?? null,
     createdBy: p.createdBy,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
@@ -137,6 +161,12 @@ export function publicProcedure(
   if (options.includeBody) {
     result.bodyEn = parseStoredBody(p.blocksEn, `${p.id}/blocksEn`);
     result.bodyEs = parseStoredBody(p.blocksEs, `${p.id}/blocksEs`);
+    result.previousBodyEn = p.previousBlocksEn
+      ? parseStoredBody(p.previousBlocksEn, `${p.id}/previousBlocksEn`)
+      : null;
+    result.previousBodyEs = p.previousBlocksEs
+      ? parseStoredBody(p.previousBlocksEs, `${p.id}/previousBlocksEs`)
+      : null;
   }
 
   return result;
@@ -307,6 +337,7 @@ export async function createProcedure(
 
   const id = crypto.randomUUID();
   const slug = await generateUniqueSlug(slugify(input.titleEn));
+  const now = new Date();
 
   await db.insert(procedures).values({
     id,
@@ -327,9 +358,16 @@ export async function createProcedure(
     promoAudience: input.promoAudience ?? 'station',
     promoStartsAt: input.promoStartsAt ? new Date(input.promoStartsAt) : null,
     status: input.status,
+    version: 1,
+    showInListing:
+      input.showInListing !== undefined ? input.showInListing : true,
+    changeSummaryEn: input.changeSummaryEn ?? null,
+    changeSummaryEs: input.changeSummaryEs ?? null,
     blocksEn: bodyEn,
     blocksEs: bodyEs,
     createdBy: actor.userId || null,
+    createdAt: now,
+    updatedAt: now,
   });
 
   const [row] = await db
@@ -481,47 +519,165 @@ export async function updateProcedure(
     }
   }
 
-  await db
-    .update(procedures)
-    .set({
-      ...(input.titleEn !== undefined && { titleEn: input.titleEn }),
-      ...(input.titleEs !== undefined && { titleEs: input.titleEs }),
-      ...(input.purposeEn !== undefined && { purposeEn: input.purposeEn }),
-      ...(input.purposeEs !== undefined && { purposeEs: input.purposeEs }),
-      ...(input.subcategoryId !== undefined && {
-        subcategoryId: input.subcategoryId,
-      }),
-      ...(input.stationIds !== undefined && { stationIds: input.stationIds }),
-      ...(input.quizId !== undefined && { quizId: input.quizId }),
-      ...(input.procedureImage !== undefined && {
-        procedureImage: input.procedureImage,
-      }),
-      ...(input.assignUsers !== undefined && {
-        assignUsers: input.assignUsers,
-      }),
-      ...(input.isPromo !== undefined && { isPromo: input.isPromo }),
-      ...(input.promoExpiresAt !== undefined && {
-        promoExpiresAt: input.promoExpiresAt
-          ? new Date(input.promoExpiresAt)
-          : null,
-      }),
-      ...(input.promoAudience !== undefined && {
-        promoAudience: input.promoAudience,
-      }),
-      ...(input.promoStartsAt !== undefined && {
-        promoStartsAt: input.promoStartsAt
-          ? new Date(input.promoStartsAt)
-          : null,
-      }),
-      ...(input.status !== undefined && {
-        status: input.status,
-        previousStatus: null,
-      }),
-      ...(bodyEn !== undefined && { blocksEn: bodyEn }),
-      ...(bodyEs !== undefined && { blocksEs: bodyEs }),
+  const contentOrQuizChanged =
+    (input.titleEn !== undefined && input.titleEn !== existing.titleEn) ||
+    (input.titleEs !== undefined && input.titleEs !== existing.titleEs) ||
+    (input.purposeEn !== undefined && input.purposeEn !== existing.purposeEn) ||
+    (input.purposeEs !== undefined && input.purposeEs !== existing.purposeEs) ||
+    (input.procedureImage !== undefined &&
+      input.procedureImage !== existing.procedureImage) ||
+    (input.quizId !== undefined && input.quizId !== existing.quizId) ||
+    (bodyEn !== undefined &&
+      JSON.stringify(bodyEn) !== JSON.stringify(existing.blocksEn)) ||
+    (bodyEs !== undefined &&
+      JSON.stringify(bodyEs) !== JSON.stringify(existing.blocksEs));
+
+  const procedureBodyChanged =
+    (bodyEn !== undefined &&
+      JSON.stringify(bodyEn) !== JSON.stringify(existing.blocksEn)) ||
+    (bodyEs !== undefined &&
+      JSON.stringify(bodyEs) !== JSON.stringify(existing.blocksEs));
+
+  if (
+    existing.status === 'published' &&
+    input.createNewVersion === true &&
+    !input.changeSummaryEn?.trim() &&
+    !input.changeSummaryEs?.trim()
+  ) {
+    throw Object.assign(
+      new ApiError(
+        'Add a short change summary before publishing procedure updates',
+        400,
+      ),
+      { errorCode: 'PROCEDURE_CHANGE_SUMMARY_REQUIRED' },
+    );
+  }
+
+  // Validate first so a rejected version update cannot leave an archive row
+  // behind without publishing the updated procedure.
+  const rootId = existing.rootProcedureId ?? existing.id;
+  if (input.createNewVersion === true) {
+    const archiveSlug = `${existing.slug}-v${existing.version ?? 1}-${crypto.randomUUID().slice(0, 6)}`;
+    await db.insert(procedures).values({
+      id: crypto.randomUUID(),
+      slug: archiveSlug,
+      titleEn: existing.titleEn,
+      titleEs: existing.titleEs,
+      purposeEn: existing.purposeEn,
+      purposeEs: existing.purposeEs,
+      subcategoryId: existing.subcategoryId,
+      stationIds: existing.stationIds,
+      quizId: existing.quizId,
+      procedureImage: existing.procedureImage,
+      assignUsers: existing.assignUsers,
+      status: 'archived',
+      version: existing.version ?? 1,
+      rootProcedureId: rootId,
+      showInListing: false,
+      changeSummaryEn: existing.changeSummaryEn,
+      changeSummaryEs: existing.changeSummaryEs,
+      blocksEn: existing.blocksEn,
+      blocksEs: existing.blocksEs,
+      isPromo: false,
+      promoExpiresAt: null,
+      promoStartsAt: null,
+      promoAudience: existing.promoAudience ?? 'station',
+      createdBy: existing.createdBy,
+      createdAt: existing.createdAt,
       updatedAt: new Date(),
-    })
-    .where(eq(procedures.id, id));
+    });
+  }
+
+  const now = new Date();
+  const isFirstPublish =
+    existing.status === 'draft' &&
+    targetStatus === 'published' &&
+    (existing.version ?? 1) === 1 &&
+    !existing.previousStatus;
+
+  const shouldBumpUpdatedAt =
+    isFirstPublish || input.createNewVersion === true || contentOrQuizChanged;
+
+  const procedureUpdate = {
+    ...(input.titleEn !== undefined && { titleEn: input.titleEn }),
+    ...(input.titleEs !== undefined && { titleEs: input.titleEs }),
+    ...(input.purposeEn !== undefined && { purposeEn: input.purposeEn }),
+    ...(input.purposeEs !== undefined && { purposeEs: input.purposeEs }),
+    ...(input.subcategoryId !== undefined && {
+      subcategoryId: input.subcategoryId,
+    }),
+    ...(input.stationIds !== undefined && { stationIds: input.stationIds }),
+    ...(input.quizId !== undefined && { quizId: input.quizId }),
+    ...(input.procedureImage !== undefined && {
+      procedureImage: input.procedureImage,
+    }),
+    ...(input.assignUsers !== undefined && {
+      assignUsers: input.assignUsers,
+    }),
+    ...(input.isPromo !== undefined && { isPromo: input.isPromo }),
+    ...(input.promoExpiresAt !== undefined && {
+      promoExpiresAt: input.promoExpiresAt
+        ? new Date(input.promoExpiresAt)
+        : null,
+    }),
+    ...(input.promoAudience !== undefined && {
+      promoAudience: input.promoAudience,
+    }),
+    ...(input.promoStartsAt !== undefined && {
+      promoStartsAt: input.promoStartsAt ? new Date(input.promoStartsAt) : null,
+    }),
+    ...(input.status !== undefined && {
+      status: input.status,
+      previousStatus: null,
+    }),
+    ...(input.createNewVersion === true && {
+      version: (existing.version ?? 1) + 1,
+      rootProcedureId: rootId,
+    }),
+    ...(input.showInListing !== undefined && {
+      showInListing: input.showInListing,
+    }),
+    ...(input.changeSummaryEn !== undefined && {
+      changeSummaryEn: input.changeSummaryEn,
+    }),
+    ...(input.changeSummaryEs !== undefined && {
+      changeSummaryEs: input.changeSummaryEs,
+    }),
+    ...(bodyEn !== undefined && { blocksEn: bodyEn }),
+    ...(bodyEs !== undefined && { blocksEs: bodyEs }),
+    // Keep the prior body so employees can read the old and new
+    // wording together, including for minor edits that do not bump version.
+    ...(procedureBodyChanged && {
+      previousBlocksEn: existing.blocksEn,
+      previousBlocksEs: existing.blocksEs,
+    }),
+    ...(contentOrQuizChanged && {
+      contentRevision: (existing.contentRevision ?? 1) + 1,
+    }),
+    ...(isFirstPublish && { createdAt: now }),
+    ...(shouldBumpUpdatedAt && { updatedAt: now }),
+  };
+
+  if (procedureBodyChanged && contentOrQuizChanged) {
+    const revision = (existing.contentRevision ?? 1) + 1;
+    await db.transaction(async (tx) => {
+      await tx
+        .update(procedures)
+        .set(procedureUpdate)
+        .where(eq(procedures.id, id));
+      await tx.insert(procedureRevisionHistory).values({
+        procedureId: id,
+        revision,
+        previousBlocksEn: existing.blocksEn,
+        previousBlocksEs: existing.blocksEs,
+      });
+    });
+  } else {
+    await db
+      .update(procedures)
+      .set(procedureUpdate)
+      .where(eq(procedures.id, id));
+  }
 
   const [row] = await db
     .select({
@@ -572,6 +728,36 @@ export async function updateProcedure(
       action: 'update',
       changes,
     });
+  }
+
+  // If requested, also create a new version for any course linking this procedure
+  if (input.createNewVersion === true && input.bumpLinkedCourses === true) {
+    try {
+      const linkedChapters = await db
+        .select({ courseId: trainingChapters.courseId })
+        .from(trainingChapters)
+        .where(eq(trainingChapters.procedureId, id));
+
+      const linkedCourseIds = Array.from(
+        new Set(linkedChapters.map((c) => c.courseId).filter(Boolean)),
+      );
+
+      for (const courseId of linkedCourseIds) {
+        await updateCourse(
+          courseId,
+          {
+            createNewVersion: true,
+            changeSummaryEn: `Updated linked procedure: ${input.titleEn || existing.titleEn}`,
+            changeSummaryEs: `Procedimiento vinculado actualizado: ${input.titleEs || existing.titleEs}`,
+          },
+          actor,
+        );
+      }
+    } catch (err) {
+      logger.warn(
+        `Failed to auto-bump linked courses for procedure ${id}: ${err}`,
+      );
+    }
   }
 
   return pub;
@@ -625,12 +811,14 @@ export async function listProcedures(
     categoryType?: string | undefined;
     search?: string | undefined;
     includeBody?: boolean | undefined;
+    employeeId?: string | undefined;
+    showInListing?: boolean | undefined;
   } = {},
   page: number = 1,
   limit: number = 10,
 ): Promise<PaginatedResult<PublicProcedure>> {
-  // 1. Auto-archive any expired promo dishes
-  await autoArchiveExpiredPromos();
+  // 1. Auto-archive any expired promo dishes in background so read queries are not blocked
+  void autoArchiveExpiredPromos();
 
   const conditions: SQL[] = [];
 
@@ -671,20 +859,38 @@ export async function listProcedures(
       // Active promo dishes are visible kitchen-wide for all staff
       conditions.push(sql`${procedures.isPromo} = true`);
     } else {
-      // Employees can see procedures assigned to them or their stations.
-      // Unscoped, non-promo procedures are kitchen-wide.
-      //
-      // Promos are employee-assigned through the same `assignUsers` list a
-      // manager fills in the editor's Assign block: a promo row is visible
-      // to a viewer only when their employee id is in `assign_users`, and
-      // stations never widen it. Legacy rows with NULL `assign_users` keep
-      // station-based visibility; a newly saved empty array means nobody is
-      // selected and must not widen visibility to the whole station.
-      const visibilityMatches: SQL[] = [userMatch];
+      // Employees can see procedures assigned to them or their stations,
+      // as well as procedures referenced by completed assigned courses
+      // (even if the procedure's stations don't match the employee's stations).
+      const completedCourseProcedureMatch = sql`EXISTS (
+        SELECT 1 FROM training_chapters tc
+        JOIN training_course_assignments tca ON tca.course_id = tc.course_id
+        WHERE tca.employee_id = ${empId}::uuid
+          AND tca.course_completed_at IS NOT NULL
+          AND (
+            tc.procedure_id = ${procedures.id}
+            OR (
+              ${procedures.rootProcedureId} IS NOT NULL
+              AND tc.procedure_id = ${procedures.rootProcedureId}
+            )
+            OR EXISTS (
+              SELECT 1 FROM jsonb_array_elements(tc.blocks) AS blk
+              WHERE blk->>'kind' = 'linked_procedures'
+                AND (
+                  blk->'procedureIds' ? ${procedures.id}::text
+                  OR (${procedures.rootProcedureId} IS NOT NULL AND blk->'procedureIds' ? ${procedures.rootProcedureId}::text)
+                )
+            )
+          )
+      )`;
+      const visibilityMatches: SQL[] = [
+        userMatch,
+        completedCourseProcedureMatch,
+      ];
       // Active published promo dishes are featured kitchen-wide for staff
       visibilityMatches.push(sql`${procedures.isPromo} = true`);
       if (stationMatch) {
-        // Non-promo rows: station overlap as before.
+        // Non-promo rows: station overlap
         visibilityMatches.push(
           sql`${procedures.isPromo} = false AND ${stationMatch}`,
         );
@@ -726,25 +932,47 @@ export async function listProcedures(
     );
   }
 
+  // Filter out archived version snapshots (showInListing=false) when explicitly requested
+  if (filter.showInListing === true) {
+    conditions.push(eq(procedures.showInListing, true));
+  }
+
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
   const offset = (page - 1) * limit;
 
-  const rows = await db
+  const needsCategoryJoin = Boolean(
+    (filter.categoryIds && filter.categoryIds.length > 0) ||
+    (filter.categoryType && filter.categoryType.trim().length > 0),
+  );
+
+  const baseQuery = db
     .select({ proc: procedures, subcategory: subcategories })
     .from(procedures)
-    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
-    .leftJoin(categories, eq(categories.id, subcategories.categoryId))
-    .where(whereClause)
-    .orderBy(desc(procedures.updatedAt))
-    .limit(limit)
-    .offset(offset);
+    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId));
 
-  const [countRes] = await db
+  const rows = needsCategoryJoin
+    ? await baseQuery
+        .leftJoin(categories, eq(categories.id, subcategories.categoryId))
+        .where(whereClause)
+        .orderBy(desc(procedures.updatedAt))
+        .limit(limit)
+        .offset(offset)
+    : await baseQuery
+        .where(whereClause)
+        .orderBy(desc(procedures.updatedAt))
+        .limit(limit)
+        .offset(offset);
+
+  const baseCountQuery = db
     .select({ total: count() })
     .from(procedures)
-    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
-    .leftJoin(categories, eq(categories.id, subcategories.categoryId))
-    .where(whereClause);
+    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId));
+
+  const [countRes] = needsCategoryJoin
+    ? await baseCountQuery
+        .leftJoin(categories, eq(categories.id, subcategories.categoryId))
+        .where(whereClause)
+    : await baseCountQuery.where(whereClause);
 
   const allAssignedIds = new Set<string>();
   for (const row of rows) {
@@ -785,6 +1013,36 @@ export async function listProcedures(
     }
     return pub;
   });
+  if (filter.employeeId && rows.length > 0) {
+    const reviewRows = await db
+      .select({
+        procedureId: procedureReviews.procedureId,
+        reviewedRevision: procedureReviews.reviewedRevision,
+      })
+      .from(procedureReviews)
+      .where(
+        and(
+          eq(procedureReviews.employeeId, filter.employeeId),
+          inArray(
+            procedureReviews.procedureId,
+            rows.map((row) => row.proc.id),
+          ),
+        ),
+      );
+    const reviewedByProcedure = new Map(
+      reviewRows.map((review) => [review.procedureId, review.reviewedRevision]),
+    );
+    for (const [i, row] of rows.entries()) {
+      // Revision 1 is the rollout baseline. Only revisions after deployment
+      // are surfaced as new changes.
+      const reviewedRevision = reviewedByProcedure.get(row.proc.id) ?? 1;
+      const procedure = mapped[i];
+      if (procedure) {
+        procedure.hasUnreviewedChanges =
+          (row.proc.contentRevision ?? 1) > reviewedRevision;
+      }
+    }
+  }
   return formatPaginatedResult(mapped, countRes?.total ?? 0, page, limit);
 }
 
@@ -849,6 +1107,55 @@ export async function getProcedureBySlug(
 
   const pub = publicProcedure({ ...row.proc, subcategory: row.subcategory });
 
+  if (!isAdmin && actor?.employeeId) {
+    const [review] = await db
+      .select({ reviewedRevision: procedureReviews.reviewedRevision })
+      .from(procedureReviews)
+      .where(
+        and(
+          eq(procedureReviews.employeeId, actor.employeeId),
+          eq(procedureReviews.procedureId, row.proc.id),
+        ),
+      )
+      .limit(1);
+    const reviewedRevision = review?.reviewedRevision ?? 1;
+    pub.hasUnreviewedChanges =
+      (row.proc.contentRevision ?? 1) > reviewedRevision;
+    if (pub.hasUnreviewedChanges) {
+      const [firstPendingBodyChange] = await db
+        .select({
+          previousBlocksEn: procedureRevisionHistory.previousBlocksEn,
+          previousBlocksEs: procedureRevisionHistory.previousBlocksEs,
+        })
+        .from(procedureRevisionHistory)
+        .where(
+          and(
+            eq(procedureRevisionHistory.procedureId, row.proc.id),
+            gt(procedureRevisionHistory.revision, reviewedRevision),
+          ),
+        )
+        .orderBy(procedureRevisionHistory.revision)
+        .limit(1);
+      if (firstPendingBodyChange) {
+        pub.previousBodyEn = firstPendingBodyChange.previousBlocksEn
+          ? parseStoredBody(
+              firstPendingBodyChange.previousBlocksEn,
+              `${row.proc.id}/pendingPreviousBlocksEn`,
+            )
+          : null;
+        pub.previousBodyEs = firstPendingBodyChange.previousBlocksEs
+          ? parseStoredBody(
+              firstPendingBodyChange.previousBlocksEs,
+              `${row.proc.id}/pendingPreviousBlocksEs`,
+            )
+          : null;
+      }
+    } else {
+      pub.previousBodyEn = null;
+      pub.previousBodyEs = null;
+    }
+  }
+
   if (isAdmin) {
     pub.assignUsers = await resolveAssignedUsers(row.proc.assignUsers);
   } else {
@@ -864,6 +1171,113 @@ export async function getProcedureBySlug(
   return pub;
 }
 
+/** Save the latest employee-reviewed procedure content revision. */
+export async function markProcedureReviewed(
+  idOrSlug: string,
+  employeeId: string,
+  requestedRevision: number,
+): Promise<{ reviewedRevision: number }> {
+  const isUuid =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      idOrSlug,
+    );
+  const [procedure] = await db
+    .select({ id: procedures.id, contentRevision: procedures.contentRevision })
+    .from(procedures)
+    .where(isUuid ? eq(procedures.id, idOrSlug) : eq(procedures.slug, idOrSlug))
+    .limit(1);
+  if (!procedure) {
+    throw Object.assign(new ApiError('Procedure not found', 404), {
+      errorCode: 'NOT_FOUND',
+    });
+  }
+
+  const currentRevision = procedure.contentRevision ?? 1;
+  if (
+    !Number.isInteger(requestedRevision) ||
+    requestedRevision < 1 ||
+    requestedRevision > currentRevision
+  ) {
+    throw Object.assign(new ApiError('Invalid procedure revision', 400), {
+      errorCode: 'INVALID_INPUT',
+    });
+  }
+  await db
+    .insert(procedureReviews)
+    .values({
+      employeeId,
+      procedureId: procedure.id,
+      reviewedRevision: requestedRevision,
+    })
+    .onConflictDoUpdate({
+      target: [procedureReviews.employeeId, procedureReviews.procedureId],
+      set: {
+        reviewedRevision: sql`greatest(${procedureReviews.reviewedRevision}, ${requestedRevision})`,
+        reviewedAt: new Date(),
+      },
+    });
+  return { reviewedRevision: requestedRevision };
+}
+
+/**
+ * Returns all versions sharing the same root procedure lineage.
+ * Ordered newest version first.
+ */
+export async function getProcedureVersions(
+  idOrSlug: string,
+): Promise<PublicProcedure[]> {
+  const isUuid =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      idOrSlug,
+    );
+
+  let current = isUuid
+    ? (
+        await db
+          .select({
+            id: procedures.id,
+            rootProcedureId: procedures.rootProcedureId,
+          })
+          .from(procedures)
+          .where(eq(procedures.id, idOrSlug))
+          .limit(1)
+      )[0]
+    : undefined;
+
+  if (!current) {
+    const [bySlug] = await db
+      .select({
+        id: procedures.id,
+        rootProcedureId: procedures.rootProcedureId,
+      })
+      .from(procedures)
+      .where(eq(procedures.slug, idOrSlug))
+      .limit(1);
+    current = bySlug;
+  }
+
+  if (!current) {
+    throw Object.assign(new ApiError('Procedure not found', 404), {
+      errorCode: 'NOT_FOUND',
+    });
+  }
+
+  const rootId = current.rootProcedureId ?? current.id;
+
+  const rows = await db
+    .select({ proc: procedures, subcategory: subcategories })
+    .from(procedures)
+    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
+    .where(
+      or(eq(procedures.id, rootId), eq(procedures.rootProcedureId, rootId)),
+    )
+    .orderBy(desc(procedures.version), desc(procedures.updatedAt));
+
+  return rows.map((r) =>
+    publicProcedure({ ...r.proc, subcategory: r.subcategory }),
+  );
+}
+
 /** Archive a procedure (draft → archived or published → archived).
  *  Saves the current status in `previousStatus` so it can be restored.
  *  Throws 404 when the id doesn't exist or the procedure is already archived. */
@@ -871,6 +1285,7 @@ export async function archiveProcedure(
   id: string,
   actor: AuditActor,
 ): Promise<PublicProcedure> {
+  const now = new Date();
   const [existing] = await db
     .select({ proc: procedures, subcategory: subcategories })
     .from(procedures)
@@ -890,7 +1305,6 @@ export async function archiveProcedure(
     });
   }
 
-  const now = new Date();
   await db
     .update(procedures)
     .set({
@@ -927,6 +1341,7 @@ export async function unarchiveProcedure(
   id: string,
   actor: AuditActor,
 ): Promise<PublicProcedure> {
+  const now = new Date();
   const [existing] = await db
     .select({ proc: procedures, subcategory: subcategories })
     .from(procedures)
@@ -949,7 +1364,6 @@ export async function unarchiveProcedure(
   const restoreStatus: ProcedureStatus =
     (existing.proc.previousStatus as ProcedureStatus) ?? 'draft';
 
-  const now = new Date();
   await db
     .update(procedures)
     .set({
@@ -985,6 +1399,7 @@ export async function updateProcedureStations(
   stationIds: string[] | null,
   actor: AuditActor,
 ): Promise<PublicProcedure> {
+  const now = new Date();
   const ids = stationIds ?? [];
   if (ids.length > 0) {
     const st = await db
@@ -1004,7 +1419,6 @@ export async function updateProcedureStations(
     .where(eq(procedures.id, id))
     .limit(1);
 
-  const now = new Date();
   await db
     .update(procedures)
     .set({ stationIds: ids.length > 0 ? ids : null, updatedAt: now })
@@ -1083,7 +1497,6 @@ export async function updateProcedurePromo(
     await assertValidAssignedEmployees(input.assignUsers);
   }
 
-  const now = new Date();
   await db
     .update(procedures)
     .set({
@@ -1104,7 +1517,6 @@ export async function updateProcedurePromo(
       ...(input.stationIds !== undefined && {
         stationIds: input.stationIds.length > 0 ? input.stationIds : null,
       }),
-      updatedAt: now,
     })
     .where(eq(procedures.id, id));
 
@@ -1177,6 +1589,20 @@ export async function publishProcedure(
     );
   }
 
+  if (
+    (existing.proc.version ?? 1) > 1 &&
+    !existing.proc.changeSummaryEn?.trim() &&
+    !existing.proc.changeSummaryEs?.trim()
+  ) {
+    throw Object.assign(
+      new ApiError(
+        'Add a short change summary before publishing procedure updates',
+        400,
+      ),
+      { errorCode: 'PROCEDURE_CHANGE_SUMMARY_REQUIRED' },
+    );
+  }
+
   assertCanPublish({
     titleEn: existing.proc.titleEn,
     titleEs: existing.proc.titleEs,
@@ -1189,9 +1615,15 @@ export async function publishProcedure(
   });
 
   const now = new Date();
+  const isFirstPublish =
+    (existing.proc.version ?? 1) === 1 && !existing.proc.previousStatus;
   await db
     .update(procedures)
-    .set({ status: 'published', updatedAt: now })
+    .set({
+      status: 'published',
+      ...(isFirstPublish && { createdAt: now }),
+      updatedAt: now,
+    })
     .where(eq(procedures.id, id));
 
   await recordAudit({
