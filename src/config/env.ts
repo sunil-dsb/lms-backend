@@ -72,15 +72,15 @@ const config = {
         envVars.FRONTEND_BASE_URL,
         'http://localhost:3000',
         'http://127.0.0.1:3000',
-        'https://lms.dsbitteam.in',
-        'https://www.lms.dsbitteam.in',
+        'https://lms.baysics.app',
+        'https://www.lms.baysics.app',
       ].filter((o): o is string => Boolean(o)),
     ),
   ),
   frontendBaseUrl: (
     envVars.FRONTEND_BASE_URL ||
     (envVars.NODE_ENV === 'production'
-      ? 'https://lms.dsbitteam.in'
+      ? 'https://lms.baysics.app'
       : 'http://localhost:3000')
   ).replace(/\/+$/, ''),
   resendApiKey: envVars.RESEND_API_KEY,

@@ -1867,11 +1867,12 @@ export async function checkCourseAssignmentReadiness(
     return { hasMismatches: false, warnings: [] };
   }
 
-  // 2. Fetch candidate employees with their stationIds
+  // 2. Fetch candidate employees with their stationIds and role
   const candidateEmployees = await db
     .select({
       id: employees.id,
       name: employees.name,
+      role: employees.role,
       stationIds: employees.stationIds,
     })
     .from(employees)
@@ -1880,6 +1881,8 @@ export async function checkCourseAssignmentReadiness(
   const warnings: AssignmentWarning[] = [];
 
   for (const emp of candidateEmployees) {
+    // Managers, supervisors, and admins do not have stations — skip station mismatch checks
+    if (emp.role !== 'employee') continue;
     const empStations = new Set(emp.stationIds || []);
     for (const proc of linkedProcedures) {
       const procStations = proc.stationIds || [];

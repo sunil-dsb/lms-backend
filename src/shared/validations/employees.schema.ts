@@ -181,10 +181,7 @@ export const baseEmployeeSchema = z.object({
     .string()
     .trim()
     .min(1, 'SIN number is required')
-    .regex(
-      /^(\d{3}-?\d{3}-?\d{3}|\d{9})$/,
-      'SIN must be a 9-digit number (e.g. 123-456-789 or 123456789)',
-    ),
+    .regex(/^\d{9}$/, 'SIN must be 9 digits (e.g. 123456789)'),
   hourlyRate: z.union([
     z
       .string()
