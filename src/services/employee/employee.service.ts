@@ -365,10 +365,12 @@ export async function completeProfileTransaction(
   employeeId: string,
   input: CompleteProfileInput,
 ) {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select({
         id: employees.id,
+        name: employees.name,
+        role: employees.role,
         status: employees.status,
         profileCompleted: employees.profileCompleted,
         userId: employees.userId,
@@ -435,8 +437,86 @@ export async function completeProfileTransaction(
       );
     }
 
-    return { employee: updated };
+    return {
+      employee: updated,
+      employeeName: existing.name,
+      employeeRole: existing.role,
+    };
   });
+
+  // Notify the employee's lead(s) and super admins after profile completion
+  const { employeeName, employeeRole } = result;
+
+  // Get supervisor(s) for this employee
+  const supervisorRows = await db
+    .select({
+      id: employees.id,
+      userId: employees.userId,
+      name: employees.name,
+    })
+    .from(employees)
+    .innerJoin(
+      employeeSupervisors,
+      eq(employees.id, employeeSupervisors.supervisorId),
+    )
+    .where(eq(employeeSupervisors.employeeId, employeeId));
+
+  // Get manager(s) for this employee's supervisor(s)
+  let managerRows: { id: string; userId: string | null; name: string }[] = [];
+  if (supervisorRows.length > 0) {
+    const supervisorIds = supervisorRows.map((s) => s.id);
+    managerRows = await db
+      .select({
+        id: employees.id,
+        userId: employees.userId,
+        name: employees.name,
+      })
+      .from(employees)
+      .innerJoin(
+        supervisorManagers,
+        eq(employees.id, supervisorManagers.managerId),
+      )
+      .where(inArray(supervisorManagers.supervisorId, supervisorIds));
+  }
+
+  // Collect unique recipient userIds (supervisor + manager)
+  const leadUserIds = Array.from(
+    new Set([
+      ...supervisorRows
+        .map((r) => r.userId)
+        .filter((id): id is string => Boolean(id)),
+      ...managerRows
+        .map((r) => r.userId)
+        .filter((id): id is string => Boolean(id)),
+    ]),
+  );
+
+  // Super admins
+  const adminUserIds = await notificationsService.getSuperAdminUserIds();
+
+  const allRecipients = Array.from(new Set([...leadUserIds, ...adminUserIds]));
+
+  if (allRecipients.length > 0) {
+    await notificationsService
+      .notifyMany(allRecipients, 'employee_activated', {
+        title: `Employee activated: ${employeeName}`,
+        message: `${employeeName} (${employeeRole}) has completed their profile and is now active.`,
+        actionUrl: `/admin/employees/${employeeId}`,
+        metadata: {
+          employeeId,
+          employeeName,
+          role: employeeRole,
+        },
+      })
+      .catch((err) => {
+        logger.error(
+          { err, employeeId },
+          'Failed to send employee_activated notifications',
+        );
+      });
+  }
+
+  return result;
 }
 
 // ============================================================================
@@ -1410,7 +1490,7 @@ export async function listSupervisors(locationId?: string) {
   if (locationId) {
     conditions.push(eq(employees.locationId, locationId));
   }
-  return db
+  const supervisors = await db
     .select({
       id: employees.id,
       name: employees.name,
@@ -1420,6 +1500,42 @@ export async function listSupervisors(locationId?: string) {
     .from(employees)
     .where(and(...conditions))
     .orderBy(employees.name);
+
+  if (supervisors.length === 0) {
+    return supervisors.map((supervisor) => ({
+      ...supervisor,
+      subordinateIds: [] as string[],
+    }));
+  }
+
+  const assignments = await db
+    .select({
+      supervisorId: employeeSupervisors.supervisorId,
+      employeeId: employees.id,
+    })
+    .from(employeeSupervisors)
+    .innerJoin(employees, eq(employees.id, employeeSupervisors.employeeId))
+    .where(
+      and(
+        inArray(
+          employeeSupervisors.supervisorId,
+          supervisors.map((supervisor) => supervisor.id),
+        ),
+        eq(employees.role, 'employee'),
+        eq(employees.status, 'active'),
+      ),
+    );
+  const employeeIdsBySupervisor = new Map<string, string[]>();
+  for (const assignment of assignments) {
+    const ids = employeeIdsBySupervisor.get(assignment.supervisorId) ?? [];
+    ids.push(assignment.employeeId);
+    employeeIdsBySupervisor.set(assignment.supervisorId, ids);
+  }
+
+  return supervisors.map((supervisor) => ({
+    ...supervisor,
+    subordinateIds: employeeIdsBySupervisor.get(supervisor.id) ?? [],
+  }));
 }
 
 export async function listManagers(locationId?: string) {

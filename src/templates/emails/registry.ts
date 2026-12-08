@@ -9,6 +9,7 @@ import { procedurePublishedTemplate } from './procedure/published.template.ts';
 import { procedureUpdatedTemplate } from './procedure/updated.template.ts';
 import { employeeJoinedTemplate } from './team/employee-joined.template.ts';
 import { employeeUpdatedTemplate } from './team/employee-updated.template.ts';
+import { employeeActivatedTemplate } from './team/employee-activated.template.ts';
 import { employeeRoleChangedTemplate } from './team/employee-role-changed.template.ts';
 import { invitePendingTemplate } from './team/invite-pending.template.ts';
 import { promoAnnouncementTemplate } from './promo/announcement.template.ts';
@@ -30,6 +31,7 @@ export const EMAIL_TEMPLATES: EmailTemplateRegistry = {
   procedure_updated: procedureUpdatedTemplate,
   employee_joined: employeeJoinedTemplate,
   employee_updated: employeeUpdatedTemplate,
+  employee_activated: employeeActivatedTemplate,
   employee_role_changed: employeeRoleChangedTemplate,
   invite_pending: invitePendingTemplate,
   promo_announcement: promoAnnouncementTemplate,
