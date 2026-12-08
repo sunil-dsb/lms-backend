@@ -98,6 +98,8 @@ export async function runDueAndOverdueNotifications(): Promise<void> {
           metadata: {
             assignmentId: row.assignmentId,
             courseId: row.courseId,
+            courseTitle: row.courseTitle,
+            dueDate: row.dueDate,
             daysUntilDue,
           },
         },
@@ -124,6 +126,9 @@ export async function runDueAndOverdueNotifications(): Promise<void> {
         metadata: {
           assignmentId: row.assignmentId,
           courseId: row.courseId,
+          courseTitle: row.courseTitle,
+          employeeName: empName,
+          escalationRole: 'employee',
           daysOverdue,
         },
       },
@@ -159,7 +164,10 @@ export async function runDueAndOverdueNotifications(): Promise<void> {
             metadata: {
               assignmentId: row.assignmentId,
               courseId: row.courseId,
+              courseTitle: row.courseTitle,
               employeeId: row.employeeId,
+              employeeName: empName,
+              escalationRole: 'supervisor',
               daysOverdue: 1,
             },
           },
@@ -198,7 +206,10 @@ export async function runDueAndOverdueNotifications(): Promise<void> {
               metadata: {
                 assignmentId: row.assignmentId,
                 courseId: row.courseId,
+                courseTitle: row.courseTitle,
                 employeeId: row.employeeId,
+                employeeName: empName,
+                escalationRole: 'manager',
                 daysOverdue: 3,
               },
             },
@@ -222,7 +233,10 @@ export async function runDueAndOverdueNotifications(): Promise<void> {
             metadata: {
               assignmentId: row.assignmentId,
               courseId: row.courseId,
+              courseTitle: row.courseTitle,
               employeeId: row.employeeId,
+              employeeName: empName,
+              escalationRole: 'admin',
               daysOverdue: 7,
             },
           },

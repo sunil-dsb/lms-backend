@@ -11,6 +11,7 @@ import {
 import { user } from './auth.schema.js';
 
 export const NOTIFICATION_TYPES = [
+  'course_created',
   'course_assigned',
   'course_updated',
   'course_due_soon',

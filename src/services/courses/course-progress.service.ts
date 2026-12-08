@@ -208,7 +208,7 @@ export async function completeCurrentChapter(
             title: `Course completed: ${courseTitle}`,
             message: `Congratulations! You have completed "${courseTitle}".`,
             actionUrl: `/courses/${courseId}`,
-            metadata: { courseId },
+            metadata: { courseId, courseTitle },
           },
           { skipEmail: true },
         );

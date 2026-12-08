@@ -15,10 +15,8 @@ import {
 } from '../db/index.ts';
 import { eq } from 'drizzle-orm';
 import { resend } from '../shared/utils/ResendClient.ts';
-import {
-  getInviteEmailTemplate,
-  getAuthEmailAndResetPasswordTemplate,
-} from '../shared/utils/emailTemplates.ts';
+import { inviteEmailTemplate } from '../templates/emails/auth/invite.template.ts';
+import { passwordResetTemplate } from '../templates/emails/auth/password-reset.template.ts';
 
 /**
  * Better Auth instance.
@@ -81,7 +79,7 @@ export const auth = betterAuth({
 
         // Send email via Resend
         try {
-          const html = getInviteEmailTemplate(emp.name, invitationUrl);
+          const html = inviteEmailTemplate(emp.name, invitationUrl);
           const { data, error } = await resend.emails.send({
             from: 'Alimentaria Mexicana <mihpros@mail.logiccloud.in>',
             to: email,
@@ -126,7 +124,7 @@ export const auth = betterAuth({
         }
 
         try {
-          const html = getAuthEmailAndResetPasswordTemplate(
+          const html = passwordResetTemplate(
             'Reset Your Password',
             `We received a request to reset your password. Use the verification code below to proceed. It expires in <strong>10 minutes</strong>.`,
             otp,

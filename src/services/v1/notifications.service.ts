@@ -15,8 +15,8 @@ import {
   type Role,
 } from '../../db/schema/employees.schema.ts';
 import { sendEmail } from '../../shared/utils/EmailClient.ts';
-import { renderBaysicsEmail } from '../../templates/emails/base.template.ts';
-import config from '../../config/env.ts';
+import { EMAIL_TEMPLATES } from '../../templates/emails/registry.ts';
+import { logger } from '../../config/logger.ts';
 
 export interface NotificationPayload {
   title: string;
@@ -28,7 +28,6 @@ export interface NotificationPayload {
 export interface NotifyOptions {
   idempotencyKey?: string | undefined;
   skipEmail?: boolean | undefined;
-  emailSubject?: string | undefined;
 }
 
 function getCategoryPreferenceKey(
@@ -42,32 +41,6 @@ function getCategoryPreferenceKey(
   if (type.startsWith('procedure_')) return 'procedureNotifications';
   if (type === 'promo_announcement') return 'promoNotifications';
   return 'teamNotifications';
-}
-
-function buildEmailHtml(payload: NotificationPayload): string {
-  let ctaUrl = config.frontendBaseUrl;
-  if (payload.actionUrl) {
-    if (/^https?:\/\//i.test(payload.actionUrl)) {
-      ctaUrl = payload.actionUrl;
-    } else {
-      const actionPath = payload.actionUrl.startsWith('/')
-        ? payload.actionUrl
-        : `/${payload.actionUrl}`;
-      const localizedPath = actionPath.startsWith('/courses')
-        ? `/en/employee/training${actionPath.slice('/courses'.length)}`
-        : actionPath.startsWith('/procedures')
-          ? `/en/procedures${actionPath.slice('/procedures'.length)}`
-          : `/en${actionPath}`;
-      ctaUrl = `${config.frontendBaseUrl}${localizedPath}`;
-    }
-  }
-
-  return renderBaysicsEmail({
-    headline: payload.title,
-    body: payload.message,
-    ctaLabel: 'Open in Baysics LMS',
-    ctaUrl,
-  });
 }
 
 export async function getPreferences(userId: string) {
@@ -150,45 +123,67 @@ export async function notify(
   }
 
   if (prefs.channelEmail && !options.skipEmail) {
-    const idempotencyKey = options.idempotencyKey;
-    if (idempotencyKey) {
-      const [existingLog] = await db
-        .select({ id: notificationDeliveryLogs.id })
-        .from(notificationDeliveryLogs)
-        .where(eq(notificationDeliveryLogs.idempotencyKey, idempotencyKey))
-        .limit(1);
-      if (existingLog) {
-        return { notificationId, emailSkipped: true, reason: 'idempotent' };
-      }
-    }
-
-    const [recipient] = await db
-      .select({ email: user.email })
-      .from(user)
-      .where(eq(user.id, userId))
-      .limit(1);
-
-    if (recipient?.email) {
-      const result = await sendEmail({
-        to: recipient.email,
-        subject: options.emailSubject ?? payload.title,
-        html: buildEmailHtml(payload),
-        text: `${payload.title}\n\n${payload.message}`,
-      });
-
+    try {
+      const idempotencyKey = options.idempotencyKey;
       if (idempotencyKey) {
-        await db
-          .insert(notificationDeliveryLogs)
-          .values({
-            idempotencyKey,
-            userId,
-            channel: 'email',
-            status: result.ok ? 'sent' : 'failed',
-            error: result.error ?? null,
-            sentAt: result.ok ? new Date() : null,
-          })
-          .onConflictDoNothing();
+        const [existingLog] = await db
+          .select({ id: notificationDeliveryLogs.id })
+          .from(notificationDeliveryLogs)
+          .where(eq(notificationDeliveryLogs.idempotencyKey, idempotencyKey))
+          .limit(1);
+        if (existingLog) {
+          return { notificationId, emailSkipped: true, reason: 'idempotent' };
+        }
       }
+
+      const [recipient] = await db
+        .select({ email: user.email, name: user.name })
+        .from(user)
+        .where(eq(user.id, userId))
+        .limit(1);
+
+      if (recipient?.email) {
+        const rendered = EMAIL_TEMPLATES[type]({
+          title: payload.title,
+          message: payload.message,
+          actionUrl: payload.actionUrl,
+          metadata: payload.metadata,
+          recipient,
+        });
+
+        const result = await sendEmail({
+          to: recipient.email,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+        });
+
+        if (!result.ok) {
+          logger.error(
+            { userId, type, email: recipient.email, error: result.error },
+            'Notification email failed',
+          );
+        }
+
+        if (idempotencyKey) {
+          await db
+            .insert(notificationDeliveryLogs)
+            .values({
+              idempotencyKey,
+              userId,
+              channel: 'email',
+              status: result.ok ? 'sent' : 'failed',
+              error: result.error ?? null,
+              sentAt: result.ok ? new Date() : null,
+            })
+            .onConflictDoNothing();
+        }
+      }
+    } catch (err) {
+      logger.error(
+        { err, userId, type },
+        'Notification email render/send threw',
+      );
     }
   }
 
@@ -212,6 +207,22 @@ export async function notifyMany(
       }),
     ),
   );
+
+  const failures = results.filter(
+    (result): result is PromiseRejectedResult => result.status === 'rejected',
+  );
+  if (failures.length > 0) {
+    logger.error(
+      {
+        type,
+        failed: failures.length,
+        total: uniqueIds.length,
+        reasons: failures.map((failure) => failure.reason),
+      },
+      'Some notifications failed',
+    );
+  }
+
   return results;
 }
 
@@ -389,7 +400,7 @@ export async function notifyPromoAudience({
     title: `New promo: ${titleEn}`,
     message: `"${titleEn}" is now available. Take a look!`,
     actionUrl: `/procedures/${slug}`,
-    metadata: { procedureId, promo: true },
+    metadata: { procedureId, promoTitle: titleEn, promo: true },
   });
   return { sentToCount: uniqueIds.length };
 }

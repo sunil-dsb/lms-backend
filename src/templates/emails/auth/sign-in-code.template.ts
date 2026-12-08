@@ -1,4 +1,4 @@
-import { renderBaysicsEmail } from './base.template.ts';
+import { renderBaysicsEmail } from '../base.template.ts';
 
 export function signInCodeTemplate(params: { code: string }) {
   const digits = params.code.trim().split('').slice(0, 6);
@@ -22,30 +22,6 @@ export function signInCodeTemplate(params: { code: string }) {
           This code expires in 10 minutes. If you didn't ask for it, you can ignore this email.
         </p>
       `,
-    }),
-  };
-}
-
-export function addedToTeamTemplate(params: {
-  restaurantName: string;
-  managerName: string;
-  appUrl: string;
-  heroImageUrl?: string;
-}) {
-  const heroUrl =
-    params.heroImageUrl ??
-    'https://pub-bf1d03b5de414708850b356ceb319657.r2.dev/images/2026/09/hero.webp';
-  return {
-    subject: `You're on the team at ${params.restaurantName}.`,
-    html: renderBaysicsEmail({
-      badge: 'Welcome',
-      heroImageUrl: heroUrl,
-      heroImageAlt: 'Baysics team',
-      headline: `You're on the team at ${params.restaurantName}.`,
-      body: `${params.managerName} invited you to join ${params.restaurantName} on Baysics. Click below to set your password and activate your account.`,
-      ctaLabel: 'Set your password',
-      ctaUrl: params.appUrl,
-      footerNote: `¿Prefieres español? Toca ES en la app.`,
     }),
   };
 }

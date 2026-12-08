@@ -150,6 +150,7 @@ export const updateSubordinates = catchAsync(
       const updatedSubordinates = await setSupervisorSubordinates(
         targetId,
         subordinateIds,
+        req.userId,
       );
       res.status(200).json(
         ApiResponse.success('Supervisor team updated successfully', {
@@ -208,6 +209,7 @@ export const updateSubordinates = catchAsync(
       const updatedSupervisors = await setManagerSupervisors(
         targetId,
         subordinateIds,
+        req.userId,
       );
       res.status(200).json(
         ApiResponse.success('Manager supervisors updated successfully', {

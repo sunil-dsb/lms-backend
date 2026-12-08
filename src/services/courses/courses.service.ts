@@ -176,7 +176,7 @@ export async function createCourse(
   if (input.chapters.length > 0) {
     await assertChaptersHaveQuizQuestions(input.chapters);
   }
-  return await db.transaction(async (tx) => {
+  const course = await db.transaction(async (tx) => {
     const [insertedCourse] = await tx
       .insert(trainingCourses)
       .values({
@@ -276,6 +276,56 @@ export async function createCourse(
       chapters: finalChapters,
     };
   });
+
+  // Tell admins, managers, and supervisors that a new course exists.
+  // Fire-and-forget so a slow email cannot block the create response.
+  Promise.all([
+    notificationsService.getSuperAdminUserIds(),
+    db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(
+        and(
+          inArray(employees.role, ['manager', 'supervisor']),
+          eq(employees.status, 'active'),
+        ),
+      ),
+  ])
+    .then(([adminUserIds, leaderRows]) => {
+      const userIds = Array.from(
+        new Set([
+          ...adminUserIds,
+          ...leaderRows
+            .map((row) => row.userId)
+            .filter((id): id is string => Boolean(id)),
+        ]),
+      );
+      if (userIds.length === 0) return;
+      return notificationsService.notifyMany(
+        userIds,
+        'course_created',
+        {
+          title: `New course created: ${course.titleEn}`,
+          message: `"${course.titleEn}" has been created.`,
+          actionUrl: `/admin/training/${course.id}`,
+          metadata: {
+            courseId: course.id,
+            courseTitle: course.titleEn,
+            createdBy: actor.userId ?? null,
+            createdByName: actor.name ?? null,
+          },
+        },
+        { idempotencyKey: `course_created:${course.id}` },
+      );
+    })
+    .catch((err) => {
+      logger.error(
+        { err, courseId: course.id },
+        'Failed to send course created notifications',
+      );
+    });
+
+  return course;
 }
 
 /**
@@ -860,7 +910,7 @@ export async function updateCourse(
         contentRevision,
         chapters: currentChapters,
       },
-      notifyContentUpdate: courseContentChanged && hasAssignedEmployees,
+      notifyContentUpdate: courseContentChanged,
     };
   });
 
@@ -871,17 +921,38 @@ export async function updateCourse(
   // Courses have no draft state (always 'published' or 'archived'), so any
   // content edit to a live course is visible to learners immediately.
   if (transactionResult.notifyContentUpdate) {
-    db.select({ userId: employees.userId })
-      .from(trainingCourseAssignments)
-      .innerJoin(
-        employees,
-        eq(trainingCourseAssignments.employeeId, employees.id),
-      )
-      .where(eq(trainingCourseAssignments.courseId, id))
-      .then((rows) => {
-        const userIds = rows
-          .map((r) => r.userId)
-          .filter((uid): uid is string => Boolean(uid));
+    Promise.all([
+      db
+        .select({ userId: employees.userId })
+        .from(trainingCourseAssignments)
+        .innerJoin(
+          employees,
+          eq(trainingCourseAssignments.employeeId, employees.id),
+        )
+        .where(eq(trainingCourseAssignments.courseId, id)),
+      db
+        .select({ userId: employees.userId })
+        .from(employees)
+        .where(
+          and(
+            inArray(employees.role, ['supervisor', 'manager']),
+            eq(employees.status, 'active'),
+          ),
+        ),
+      notificationsService.getSuperAdminUserIds(),
+    ])
+      .then(([assigneeRows, oversightRows, adminUserIds]) => {
+        const userIds = Array.from(
+          new Set([
+            ...assigneeRows
+              .map((r) => r.userId)
+              .filter((uid): uid is string => Boolean(uid)),
+            ...oversightRows
+              .map((r) => r.userId)
+              .filter((uid): uid is string => Boolean(uid)),
+            ...adminUserIds,
+          ]),
+        );
         if (userIds.length === 0) return;
         return notificationsService.notifyMany(
           userIds,
@@ -892,6 +963,8 @@ export async function updateCourse(
             actionUrl: `/courses/${id}`,
             metadata: {
               courseId: id,
+              courseTitle: savedCourse.titleEn,
+              changeType: 'content',
               contentRevision: savedCourse.contentRevision,
             },
           },
@@ -1024,7 +1097,11 @@ export async function archiveCourse(
             title: `Course archived: ${course.titleEn}`,
             message: `"${course.titleEn}" has been archived and is no longer available.`,
             actionUrl: '/courses',
-            metadata: { courseId: id },
+            metadata: {
+              courseId: id,
+              courseTitle: course.titleEn,
+              reason: 'archived',
+            },
           },
           { skipEmail: true },
         );

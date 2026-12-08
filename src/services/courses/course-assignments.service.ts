@@ -675,6 +675,8 @@ export async function syncEmployeeCourses(
             actionUrl: `/courses/${firstCourse.id}`,
             metadata: {
               courseIds,
+              courseTitle: firstCourse.title,
+              courseCount: 1,
               dueDate: firstCourse.dueDate,
               autoAssigned: true,
             },
@@ -683,7 +685,11 @@ export async function syncEmployeeCourses(
             title: `${newlyAssigned.length} new courses assigned`,
             message: `You have been assigned ${newlyAssigned.length} new courses. Open your training to review them.`,
             actionUrl: '/courses',
-            metadata: { courseIds, autoAssigned: true },
+            metadata: {
+              courseIds,
+              courseCount: newlyAssigned.length,
+              autoAssigned: true,
+            },
           };
 
     void notificationsService
@@ -1270,7 +1276,12 @@ export async function assignCourse(
           title: `New course assigned: ${result._courseTitle}`,
           message: `You have been assigned "${result._courseTitle}" (due ${result._dueDate}).`,
           actionUrl: `/courses/${courseId}`,
-          metadata: { courseId, dueDate: result._dueDate },
+          metadata: {
+            courseId,
+            courseTitle: result._courseTitle,
+            courseCount: 1,
+            dueDate: result._dueDate,
+          },
         });
       })
       .catch((err) => {
@@ -1400,7 +1411,11 @@ export async function unassignCourse(
             title: `Course unassigned: ${result._courseTitle}`,
             message: `You are no longer assigned to "${result._courseTitle}".`,
             actionUrl: `/courses`,
-            metadata: { courseId },
+            metadata: {
+              courseId,
+              courseTitle: result._courseTitle,
+              reason: 'unassigned',
+            },
           },
           { skipEmail: true },
         );
@@ -1526,19 +1541,45 @@ export async function updateAssignmentDueDates(
   });
 
   if (result.updatedCount > 0 && employeeIds.length > 0) {
-    db.select({ userId: employees.userId })
-      .from(employees)
-      .where(inArray(employees.id, employeeIds))
-      .then((rows) => {
-        const userIds = rows
-          .map((r) => r.userId)
-          .filter((id): id is string => Boolean(id));
+    Promise.all([
+      db
+        .select({ userId: employees.userId })
+        .from(employees)
+        .where(inArray(employees.id, employeeIds)),
+      db
+        .select({ userId: employees.userId })
+        .from(employees)
+        .where(
+          and(
+            inArray(employees.role, ['supervisor', 'manager']),
+            eq(employees.status, 'active'),
+          ),
+        ),
+      notificationsService.getSuperAdminUserIds(),
+    ])
+      .then(([empRows, oversightRows, adminUserIds]) => {
+        const userIds = Array.from(
+          new Set([
+            ...empRows
+              .map((r) => r.userId)
+              .filter((id): id is string => Boolean(id)),
+            ...oversightRows
+              .map((r) => r.userId)
+              .filter((id): id is string => Boolean(id)),
+            ...adminUserIds,
+          ]),
+        );
         if (userIds.length === 0) return;
         return notificationsService.notifyMany(userIds, 'course_updated', {
           title: `Due date updated: ${result._courseTitle}`,
           message: `The due date for "${result._courseTitle}" has been updated to ${result.dueDate}.`,
           actionUrl: `/courses/${courseId}`,
-          metadata: { courseId, dueDate: result.dueDate },
+          metadata: {
+            courseId,
+            courseTitle: result._courseTitle,
+            changeType: 'due_date',
+            dueDate: result.dueDate,
+          },
         });
       })
       .catch((err) => {

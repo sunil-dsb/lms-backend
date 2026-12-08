@@ -280,9 +280,7 @@ async function resolveProcedureNotificationUserIds(
       .select({ userId: employees.userId })
       .from(employees)
       .where(eq(employees.status, 'active'));
-    return rows
-      .map((r) => r.userId)
-      .filter((id): id is string => Boolean(id));
+    return rows.map((r) => r.userId).filter((id): id is string => Boolean(id));
   }
 
   const matches: SQL[] = [
@@ -305,6 +303,51 @@ async function resolveProcedureNotificationUserIds(
       rows.map((r) => r.userId).filter((id): id is string => Boolean(id)),
     ),
   );
+}
+
+/**
+ * Everyone who should hear about a procedure publish/update:
+ *  - employees who can actually see the procedure (station / assignment rules);
+ *  - all super admins (audit copy);
+ *  - all active supervisors and managers (oversight copy).
+ * Deduped, and the acting user is never notified about their own action.
+ */
+async function resolveProcedureNotificationRecipients(params: {
+  assignUsers: string[] | null | undefined;
+  stationIds: string[] | null | undefined;
+  actorUserId?: string | null | undefined;
+  includeAudience?: boolean;
+}): Promise<string[]> {
+  const {
+    assignUsers,
+    stationIds,
+    actorUserId,
+    includeAudience = true,
+  } = params;
+
+  const [audienceUserIds, adminUserIds, oversightRows] = await Promise.all([
+    includeAudience
+      ? resolveProcedureNotificationUserIds(assignUsers, stationIds)
+      : Promise.resolve([] as string[]),
+    notificationsService.getSuperAdminUserIds(actorUserId ?? undefined),
+    db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(
+        and(
+          inArray(employees.role, ['supervisor', 'manager']),
+          eq(employees.status, 'active'),
+        ),
+      ),
+  ]);
+
+  const oversightUserIds = oversightRows
+    .map((row) => row.userId)
+    .filter((id): id is string => Boolean(id) && id !== actorUserId);
+
+  return Array.from(
+    new Set([...audienceUserIds, ...adminUserIds, ...oversightUserIds]),
+  ).filter((id) => id !== actorUserId);
 }
 
 /**
@@ -506,10 +549,11 @@ export async function createProcedure(
   // A procedure created directly as published (the editor's "Publish Now"
   // path) never goes through publishProcedure, so announce it here.
   if (row.proc.status === 'published' && !row.proc.isPromo) {
-    resolveProcedureNotificationUserIds(
-      row.proc.assignUsers,
-      row.proc.stationIds,
-    )
+    resolveProcedureNotificationRecipients({
+      assignUsers: row.proc.assignUsers,
+      stationIds: row.proc.stationIds,
+      actorUserId: actor?.userId,
+    })
       .then((userIds) => {
         if (userIds.length === 0) return;
         return notificationsService.notifyMany(userIds, 'procedure_published', {
@@ -518,6 +562,7 @@ export async function createProcedure(
           actionUrl: `/procedures/${row.proc.slug}`,
           metadata: {
             procedureId: id,
+            procedureTitle: row.proc.titleEn,
             slug: row.proc.slug,
             revision: row.proc.contentRevision ?? 1,
           },
@@ -871,29 +916,24 @@ export async function updateProcedure(
     });
   }
 
-  // Notify reviewers + oversight when a live procedure's content changes.
-  //
-  // The dedicated publish route (POST /:id/publish) already notifies on
-  // draft → published, but edits to an *already published* procedure used to
-  // save silently: employees saw the "Review changes" badge on the procedure
-  // yet never received a bell notification.
+  // Notify everyone affected when a live procedure's content changes:
+  // employees who can see it, all super admins, and all active supervisors /
+  // managers. Edits to an *already published* procedure used to save silently:
+  // employees saw the "Review changes" badge yet never received a bell.
   const contentChanged =
     contentOrQuizChanged || input.createNewVersion === true;
   const promoJustActivated = Boolean(row.proc.isPromo && !existing.isPromo);
-  if (
-    targetStatus === 'published' &&
-    contentChanged &&
-    !promoJustActivated
-  ) {
+  if (targetStatus === 'published' && contentChanged && !promoJustActivated) {
     const wasPublished = existing.status === 'published';
     const type: 'procedure_published' | 'procedure_updated' = wasPublished
       ? 'procedure_updated'
       : 'procedure_published';
 
-    resolveProcedureNotificationUserIds(
-      row.proc.assignUsers,
-      row.proc.stationIds,
-    )
+    resolveProcedureNotificationRecipients({
+      assignUsers: row.proc.assignUsers,
+      stationIds: row.proc.stationIds,
+      actorUserId: actor?.userId,
+    })
       .then((userIds) => {
         if (userIds.length === 0) return;
         return notificationsService.notifyMany(userIds, type, {
@@ -906,6 +946,7 @@ export async function updateProcedure(
           actionUrl: `/procedures/${row.proc.slug}`,
           metadata: {
             procedureId: id,
+            procedureTitle: row.proc.titleEn,
             slug: row.proc.slug,
             revision: row.proc.contentRevision ?? 1,
           },
@@ -1137,8 +1178,8 @@ export async function listProcedures(
     );
   }
 
-  // Filter out archived version snapshots (showInListing=false) when explicitly requested
-  if (filter.showInListing === true) {
+  // Hide procedures with showInListing=false from employee directory listings
+  if (Boolean(filter.assignedEmployeeId) || filter.showInListing === true) {
     conditions.push(eq(procedures.showInListing, true));
   }
 
@@ -1856,25 +1897,16 @@ export async function publishProcedure(
     },
   });
 
-  // Notify reviewers + oversight:
-  // - Promo dishes: notify employees/oversight + super_admin (In-app + Email).
-  // - Regular procedures: employees only get "procedure_updated" (not first publish);
-  //   super_admin gets notified on first publish.
-  Promise.all([
-    existing.proc.isPromo || !isFirstPublish
-      ? resolveProcedureNotificationUserIds(
-          existing.proc.assignUsers,
-          existing.proc.stationIds,
-        )
-      : Promise.resolve([] as string[]),
-    existing.proc.isPromo || isFirstPublish
-      ? notificationsService.getSuperAdminUserIds(actor?.userId)
-      : Promise.resolve([] as string[]),
-  ])
-    .then(([audienceUserIds, adminUserIds]) => {
-      const userIds = Array.from(
-        new Set([...audienceUserIds, ...adminUserIds]),
-      ).filter((uid) => uid !== actor?.userId);
+  // Notify everyone affected:
+  // - Audience: employees who can see the procedure (station / assignment rules).
+  // - Oversight: all super admins + all active supervisors/managers.
+  // Deduped, and the actor is never notified about their own action.
+  resolveProcedureNotificationRecipients({
+    assignUsers: existing.proc.assignUsers,
+    stationIds: existing.proc.stationIds,
+    actorUserId: actor?.userId,
+  })
+    .then((userIds) => {
       if (userIds.length === 0) return;
       const type = existing.proc.isPromo
         ? 'promo_announcement'
@@ -1893,15 +1925,19 @@ export async function publishProcedure(
             ? `"${existing.proc.titleEn}" has been published. Please review it.`
             : `"${existing.proc.titleEn}" has been updated. Please review the changes.`,
         actionUrl: `/procedures/${existing.proc.slug}`,
-        metadata: { procedureId: id, slug: existing.proc.slug },
+        metadata: {
+          procedureId: id,
+          procedureTitle: existing.proc.titleEn,
+          slug: existing.proc.slug,
+        },
       });
     })
     .catch((err) => {
-        logger.error(
-          { err, procedureId: id },
-          'Failed to send procedure notifications',
-        );
-      });
+      logger.error(
+        { err, procedureId: id },
+        'Failed to send procedure notifications',
+      );
+    });
 
   // Publishing a promo (draft → live) is the moment it becomes available.
   announcePromoIfActivated({

@@ -130,11 +130,23 @@ export const baseEmployeeSchema = z.object({
     .string()
     .trim()
     .min(1, 'Start date is required')
-    .refine(isValidDate, 'Start date must be a valid date in YYYY-MM-DD format'),
+    .refine(
+      isValidDate,
+      'Start date must be a valid date in YYYY-MM-DD format',
+    ),
   hourlyRate: z
     .union([
-      z.string().trim().refine(isValidHourlyRate, 'Hourly rate must be a valid amount between $0.01 and $9999.99 (e.g. 21.50)'),
-      z.number().positive('Hourly rate must be greater than 0').max(9999.99, 'Hourly rate cannot exceed $9,999.99'),
+      z
+        .string()
+        .trim()
+        .refine(
+          isValidHourlyRate,
+          'Hourly rate must be a valid amount between $0.01 and $9999.99 (e.g. 21.50)',
+        ),
+      z
+        .number()
+        .positive('Hourly rate must be greater than 0')
+        .max(9999.99, 'Hourly rate cannot exceed $9,999.99'),
     ])
     .optional()
     .nullable(),
@@ -280,7 +292,8 @@ export const adminInviteSchema = baseEmployeeSchema
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['supervisorIds'],
-          message: 'At least one reporting supervisor is required for employees',
+          message:
+            'At least one reporting supervisor is required for employees',
         });
       }
     }
@@ -387,13 +400,36 @@ export const adminUpdateSchema = baseEmployeeSchema
     subordinateIds: true,
   })
   .partial()
+  // The base schema defaults these arrays for create requests. A PATCH must
+  // preserve omission so role-specific validation only runs for fields the
+  // caller actually supplied.
+  .extend({
+    jobIds: z.array(z.string().uuid('Job ID must be a valid UUID')).optional(),
+    stationIds: z
+      .array(z.string().uuid('Station ID must be a valid UUID'))
+      .optional(),
+    supervisorIds: z
+      .array(z.string().uuid('Invalid supervisor ID format'))
+      .optional(),
+    managerIds: z
+      .array(z.string().uuid('Invalid manager ID format'))
+      .optional(),
+    subordinateIds: z
+      .array(z.string().uuid('Invalid subordinate ID format'))
+      .optional(),
+  })
   .superRefine((data, ctx) => {
     // Only validate conditional requirements if the field is being updated
-    if (data.accessLevel === 'employee' || data.jobIds !== undefined || data.stationIds !== undefined || data.supervisorIds !== undefined) {
+    if (
+      data.accessLevel === 'employee' ||
+      data.jobIds !== undefined ||
+      data.stationIds !== undefined ||
+      data.supervisorIds !== undefined
+    ) {
       const jobIds = data.jobIds ?? [];
       const stationIds = data.stationIds ?? [];
       const supervisorIds = data.supervisorIds ?? [];
-      
+
       if (jobIds.length === 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -412,7 +448,8 @@ export const adminUpdateSchema = baseEmployeeSchema
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['supervisorIds'],
-          message: 'At least one reporting supervisor is required for employees',
+          message:
+            'At least one reporting supervisor is required for employees',
         });
       }
     }
