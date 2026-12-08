@@ -14,7 +14,7 @@ emails/
   auth/                   Invite, password reset, sign-in code, added-to-team
   course/                 Course created/assigned/updated/due-soon/overdue/completed/archived
   procedure/              Procedure published/updated
-  team/                   Team member joined/updated, invite pending
+  team/                   Team member joined/updated, role changed, invite pending
   promo/                  Promo announcement, baysics-ready
 ```
 

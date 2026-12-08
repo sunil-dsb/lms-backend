@@ -522,6 +522,9 @@ export async function updateEmployeeTransaction(
   input: AdminUpdateEmployeeInput,
   adminId: string,
 ) {
+  let previousRole: EmployeeRole | undefined;
+  let changedEmployeeUserId: string | null = null;
+  let changedEmployeeName = '';
   let addedManagerIdsForEmployee: string[] = [];
   let addedSupervisorIdsForEmployee: string[] = [];
   let addedSubordinateSupervisorIds: string[] = [];
@@ -545,6 +548,9 @@ export async function updateEmployeeTransaction(
         code: 'EMPLOYEE_NOT_FOUND',
       });
     }
+    previousRole = existing.role;
+    changedEmployeeUserId = existing.userId;
+    changedEmployeeName = existing.name;
 
     // Validate location if provided
     if (input.locationId) {
@@ -895,6 +901,39 @@ export async function updateEmployeeTransaction(
       addedSubordinateEmployeeIds,
       adminId,
     );
+  }
+
+  const newRole = result.employee.role;
+  if (previousRole && previousRole !== newRole && changedEmployeeUserId) {
+    const roleLabel = (role: EmployeeRole): string =>
+      role === 'manager'
+        ? 'Manager'
+        : role === 'supervisor'
+          ? 'Supervisor'
+          : 'Employee';
+    const newRoleLabel = roleLabel(newRole);
+    const message = `Your role has changed from ${roleLabel(previousRole)} to ${newRoleLabel}. Sign out and sign in again to refresh your workspace access.`;
+    void notificationsService
+      .notify(changedEmployeeUserId, 'employee_role_changed', {
+        title: 'Your role has changed',
+        message,
+        actionUrl:
+          newRole === 'manager' || newRole === 'supervisor'
+            ? '/admin'
+            : '/employee/home',
+        metadata: {
+          employeeId: id,
+          employeeName: changedEmployeeName,
+          previousRole,
+          newRole,
+        },
+      })
+      .catch((err) => {
+        logger.error(
+          { err, employeeId: id, previousRole, newRole },
+          'Failed to notify employee about role change',
+        );
+      });
   }
 
   return result;

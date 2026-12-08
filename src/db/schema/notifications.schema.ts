@@ -22,6 +22,7 @@ export const NOTIFICATION_TYPES = [
   'procedure_updated',
   'employee_joined',
   'employee_updated',
+  'employee_role_changed',
   'invite_pending',
   'promo_announcement',
 ] as const;
