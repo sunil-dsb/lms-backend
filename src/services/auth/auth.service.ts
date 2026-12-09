@@ -205,6 +205,7 @@ export async function getSessionService(req: Request) {
   return {
     employee: {
       ...cleanEmployee,
+      profileCompleted: employee.profileCompleted,
       stations: stationDetails,
       jobs: jobDetails,
     },

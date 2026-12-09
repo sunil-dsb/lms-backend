@@ -18,6 +18,7 @@ import {
   resetPasswordWithOtpService,
   getSessionService,
 } from '../../services/auth/auth.service.ts';
+import { completeProfileTransaction } from '../../services/employee/employee.service.ts';
 import config from '../../config/index.ts';
 import { hashPassword } from 'better-auth/crypto';
 import ApiError from '../../shared/utils/ApiError.ts';
@@ -264,6 +265,11 @@ export const setPassword = catchAsync(
 
       const cleanEmployee = publicEmployee(updated!);
 
+      // Check if profile is completed - redirect to complete-profile if not
+      const redirectPath = updated!.profileCompleted
+        ? `/${updated!.languagePref}/login?status=password_set&email=${encodeURIComponent(updated!.email)}`
+        : `/${updated!.languagePref}/complete-profile`;
+
       return void res.status(200).json(
         ApiResponse.success('Password set and account activated', {
           employee: {
@@ -271,7 +277,7 @@ export const setPassword = catchAsync(
             stations: stationDetails,
             jobs: jobDetails,
           },
-          redirectTo: `/${updated!.languagePref}/login?status=password_set&email=${encodeURIComponent(updated!.email)}`,
+          redirectTo: redirectPath,
         }),
       );
     }
@@ -335,6 +341,11 @@ export const setPassword = catchAsync(
 
     const cleanEmployee = publicEmployee(updated!);
 
+    // Check if profile is completed - redirect to complete-profile if not
+    const redirectPath = updated!.profileCompleted
+      ? `/${updated!.languagePref}/login?status=password_set&email=${encodeURIComponent(updated!.email)}`
+      : `/${updated!.languagePref}/complete-profile`;
+
     res.status(200).json(
       ApiResponse.success('Password set and account activated', {
         employee: {
@@ -342,7 +353,124 @@ export const setPassword = catchAsync(
           stations: stationDetails,
           jobs: jobDetails,
         },
-        redirectTo: `/${updated!.languagePref}/login?status=password_set&email=${encodeURIComponent(updated!.email)}`,
+        redirectTo: redirectPath,
+      }),
+    );
+  },
+);
+
+// ============================================================================
+// POST /api/v1/auth/complete-profile
+// Called by the employee after setting password to complete their profile.
+// ============================================================================
+
+export const completeProfile = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const { password, ...profileData } = req.body as {
+      password?: string;
+      dateOfBirth: string;
+      fathersName?: string;
+      gender: string;
+      address: string;
+      phoneNumber: string;
+      emergencyContactName: string;
+      emergencyContactRelation: string;
+      emergencyContactPhone: string;
+      sinNumber: string;
+    };
+
+    // The employee must already have a session from clicking the magic link and setting password.
+    const cookieSession = await auth.api.getSession({
+      headers: fromNodeHeaders(req.headers),
+    });
+
+    const userId: string | null = cookieSession?.user.id ?? null;
+
+    if (!userId) {
+      throw new ApiError(
+        'Not authenticated. Please log in first.',
+        401,
+        true,
+        '',
+        {
+          code: 'UNAUTHENTICATED',
+        },
+      );
+    }
+
+    // Find the linked employee.
+    const [employee] = await db
+      .select()
+      .from(employees)
+      .where(eq(employees.userId, userId))
+      .limit(1);
+
+    if (!employee) {
+      throw new ApiError('Employee not found', 404, true, '', {
+        code: 'EMPLOYEE_NOT_FOUND',
+      });
+    }
+
+    if (employee.profileCompleted) {
+      throw new ApiError('Profile already completed', 409, true, '', {
+        code: 'PROFILE_ALREADY_COMPLETED',
+      });
+    }
+
+    if (employee.status !== 'active') {
+      throw new ApiError(
+        'Employee must be active to complete profile',
+        403,
+        true,
+        '',
+        {
+          code: 'EMPLOYEE_NOT_ACTIVE',
+        },
+      );
+    }
+
+    // If password is provided (shouldn't happen normally, but just in case), hash and update
+    if (password) {
+      const passwordHash = await hashPassword(password);
+      await db
+        .update(account)
+        .set({ password: passwordHash, updatedAt: new Date() })
+        .where(
+          and(eq(account.userId, userId), eq(account.providerId, 'credential')),
+        );
+    }
+
+    const { employee: updated } = await completeProfileTransaction(
+      employee.id,
+      profileData,
+    );
+
+    let stationDetails: { id: string; name: string }[] = [];
+    if (updated.stationIds && updated.stationIds.length > 0) {
+      stationDetails = await db
+        .select({ id: stations.id, name: stations.name })
+        .from(stations)
+        .where(inArray(stations.id, updated.stationIds));
+    }
+
+    let jobDetails: { id: string; name: string }[] = [];
+    if (updated.jobIds && updated.jobIds.length > 0) {
+      jobDetails = await db
+        .select({ id: jobs.id, name: jobs.name })
+        .from(jobs)
+        .where(inArray(jobs.id, updated.jobIds));
+    }
+
+    const cleanEmployee = publicEmployee(updated);
+
+    res.status(200).json(
+      ApiResponse.success('Profile completed successfully', {
+        employee: {
+          ...cleanEmployee,
+          stations: stationDetails,
+          jobs: jobDetails,
+        },
+        redirectTo: `/${updated.languagePref}/employee/home`,
       }),
     );
   },

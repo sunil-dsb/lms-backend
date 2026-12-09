@@ -56,7 +56,7 @@ export const updateLocation = catchAsync(
     if (!patch.success) throw patch.error;
     const location = await locationsService.updateLocation(
       param.data.id,
-      patch.data,
+      patch.data as Parameters<typeof locationsService.updateLocation>[1],
       { userId: req.userId, name: req.user?.name },
     );
     res

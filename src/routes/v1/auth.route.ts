@@ -7,6 +7,7 @@ import {
   verifyInvite,
   forgotPassword,
   resetPasswordWithOtp,
+  completeProfile,
 } from '../../controllers/v1/auth.controller.ts';
 import { createLimiter } from '../../shared/middleware/rateLimit.middleware.ts';
 
@@ -17,6 +18,7 @@ import {
   loginSchema,
   forgotPasswordSchema,
   resetPasswordWithOtpSchema,
+  completeProfileSchema,
 } from '../../shared/validations/auth.schema.ts';
 
 const authRoute: Router = express.Router();
@@ -40,6 +42,16 @@ authRoute.post(
   }),
   validate(setPasswordSchema),
   setPassword,
+);
+
+authRoute.post(
+  '/complete-profile',
+  createLimiter({
+    limit: 5,
+    message: 'Too many attempts, please try again in 15 minutes.',
+  }),
+  validate(completeProfileSchema),
+  completeProfile,
 );
 
 authRoute.post('/sign-up', validate(signUpSchema), signUp);

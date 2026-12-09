@@ -13,6 +13,7 @@ import quizzesRoute from './quiz.route.ts';
 import coursesRoute from './courses.route.ts';
 import chaptersRoute from './chapters.route.ts';
 import auditRoute from './audit.route.ts';
+import notificationsRoute from './notifications.route.ts';
 import { importProcedure } from '../../controllers/v1/procedures.controller.ts';
 import { requireAuth } from '../../config/middleware.ts';
 import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
@@ -58,6 +59,10 @@ const defaultRoutes = [
   {
     path: '/procedures',
     route: proceduresRoute,
+  },
+  {
+    path: '/notifications',
+    route: notificationsRoute,
   },
   {
     path: '/quizzes',

@@ -35,10 +35,12 @@ import {
   type TrainingCourseStatus,
 } from '../../db/index.ts';
 import { logger } from '../../config/logger.ts';
+import * as notificationsService from '../v1/notifications.service.ts';
 import {
   recordAudit,
   diffChanges,
   summarizeBlocks,
+  summarizeQuestions,
   chapterContentSnapshot,
   isSameValue,
   type AuditActor,
@@ -175,7 +177,7 @@ export async function createCourse(
   if (input.chapters.length > 0) {
     await assertChaptersHaveQuizQuestions(input.chapters);
   }
-  return await db.transaction(async (tx) => {
+  const course = await db.transaction(async (tx) => {
     const [insertedCourse] = await tx
       .insert(trainingCourses)
       .values({
@@ -275,6 +277,56 @@ export async function createCourse(
       chapters: finalChapters,
     };
   });
+
+  // Tell admins, managers, and supervisors that a new course exists.
+  // Fire-and-forget so a slow email cannot block the create response.
+  Promise.all([
+    notificationsService.getSuperAdminUserIds(),
+    db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(
+        and(
+          inArray(employees.role, ['manager', 'supervisor']),
+          eq(employees.status, 'active'),
+        ),
+      ),
+  ])
+    .then(([adminUserIds, leaderRows]) => {
+      const userIds = Array.from(
+        new Set([
+          ...adminUserIds,
+          ...leaderRows
+            .map((row) => row.userId)
+            .filter((id): id is string => Boolean(id)),
+        ]),
+      );
+      if (userIds.length === 0) return;
+      return notificationsService.notifyMany(
+        userIds,
+        'course_created',
+        {
+          title: `New course created: ${course.titleEn}`,
+          message: `"${course.titleEn}" has been created.`,
+          actionUrl: `/admin/training/${course.id}`,
+          metadata: {
+            courseId: course.id,
+            courseTitle: course.titleEn,
+            createdBy: actor.userId ?? null,
+            createdByName: actor.name ?? null,
+          },
+        },
+        { idempotencyKey: `course_created:${course.id}` },
+      );
+    })
+    .catch((err) => {
+      logger.error(
+        { err, courseId: course.id },
+        'Failed to send course created notifications',
+      );
+    });
+
+  return course;
 }
 
 /**
@@ -523,7 +575,7 @@ export async function updateCourse(
   if (input.chapters && input.chapters.length > 0) {
     await assertChaptersHaveQuizQuestions(input.chapters);
   }
-  return await db.transaction(async (tx) => {
+  const transactionResult = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select()
       .from(trainingCourses)
@@ -713,7 +765,11 @@ export async function updateCourse(
         }
       }
 
-      chapterChanges = diffChapterSet(beforeChapters, input.chapters);
+      chapterChanges = diffChapterSet(
+        beforeChapters,
+        input.chapters,
+        await loadChapterQuizQuestions(tx, beforeChapters, input.chapters),
+      );
     }
 
     const currentChapterRows = await tx
@@ -854,11 +910,83 @@ export async function updateCourse(
     }
 
     return {
-      ...updatedCourse,
-      contentRevision,
-      chapters: currentChapters,
+      course: {
+        ...updatedCourse,
+        contentRevision,
+        chapters: currentChapters,
+      },
+      notifyContentUpdate: courseContentChanged,
     };
   });
+
+  const savedCourse = transactionResult.course;
+
+  // Notify current assignees when course content or chapters actually changed.
+  // Due-date changes are handled separately in updateAssignmentDueDates().
+  // Courses have no draft state (always 'published' or 'archived'), so any
+  // content edit to a live course is visible to learners immediately.
+  if (transactionResult.notifyContentUpdate) {
+    Promise.all([
+      db
+        .select({ userId: employees.userId })
+        .from(trainingCourseAssignments)
+        .innerJoin(
+          employees,
+          eq(trainingCourseAssignments.employeeId, employees.id),
+        )
+        .where(eq(trainingCourseAssignments.courseId, id)),
+      db
+        .select({ userId: employees.userId })
+        .from(employees)
+        .where(
+          and(
+            inArray(employees.role, ['supervisor', 'manager']),
+            eq(employees.status, 'active'),
+          ),
+        ),
+      notificationsService.getSuperAdminUserIds(),
+    ])
+      .then(([assigneeRows, oversightRows, adminUserIds]) => {
+        const userIds = Array.from(
+          new Set([
+            ...assigneeRows
+              .map((r) => r.userId)
+              .filter((uid): uid is string => Boolean(uid)),
+            ...oversightRows
+              .map((r) => r.userId)
+              .filter((uid): uid is string => Boolean(uid)),
+            ...adminUserIds,
+          ]),
+        );
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(
+          userIds,
+          'course_updated',
+          {
+            title: `Course updated: ${savedCourse.titleEn}`,
+            message: `"${savedCourse.titleEn}" has been updated. Please review the changes.`,
+            actionUrl: `/courses/${id}`,
+            metadata: {
+              courseId: id,
+              courseTitle: savedCourse.titleEn,
+              changeType: 'content',
+              contentRevision: savedCourse.contentRevision,
+            },
+          },
+          {
+            idempotencyKey: `course_content_update:${id}:${savedCourse.contentRevision}`,
+          },
+        );
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId: id },
+          'Failed to send course content update notifications',
+        );
+      });
+  }
+
+  return savedCourse;
 }
 
 /** Every saved course chapter must resolve to a quiz containing at least one question. */
@@ -915,6 +1043,18 @@ export async function archiveCourse(
   id: string,
   actor: AuditActor,
 ): Promise<TrainingCourse> {
+  const [existing] = await db
+    .select({ status: trainingCourses.status })
+    .from(trainingCourses)
+    .where(eq(trainingCourses.id, id))
+    .limit(1);
+
+  if (!existing) {
+    throw new ApiError('Training course not found', 404, true, '', {
+      code: 'COURSE_NOT_FOUND',
+    });
+  }
+
   const [course] = await db
     .update(trainingCourses)
     .set({
@@ -937,8 +1077,48 @@ export async function archiveCourse(
     itemId: id,
     itemName: course.titleEn,
     action: 'archive',
-    changes: { status: { from: 'published', to: 'archived' } },
+    changes: { status: { from: existing.status, to: 'archived' } },
   });
+
+  // Tell current assignees the course is no longer available. Only when the
+  // status actually changes — re-archiving an archived course is a no-op.
+  if (existing.status !== 'archived') {
+    db.select({ userId: employees.userId })
+      .from(trainingCourseAssignments)
+      .innerJoin(
+        employees,
+        eq(trainingCourseAssignments.employeeId, employees.id),
+      )
+      .where(eq(trainingCourseAssignments.courseId, id))
+      .then((rows) => {
+        const userIds = rows
+          .map((r) => r.userId)
+          .filter((uid): uid is string => Boolean(uid));
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(
+          userIds,
+          'course_archived',
+          {
+            title: `Course archived: ${course.titleEn}`,
+            message: `"${course.titleEn}" has been archived and is no longer available.`,
+            actionUrl: '/courses',
+            metadata: {
+              courseId: id,
+              courseTitle: course.titleEn,
+              reason: 'archived',
+            },
+          },
+          { skipEmail: true },
+        );
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId: id },
+          'Failed to send course archived notifications',
+        );
+      });
+  }
+
   return course;
 }
 
@@ -1074,6 +1254,37 @@ function hasChapterContentChanged(
 }
 
 /**
+ * Question labels for every quiz referenced by the old and new chapter sets.
+ * Course saves often replace a chapter quiz with a freshly created row, so
+ * the audit compares quiz *content* (not opaque quiz ids) to say which
+ * questions were added, edited or removed.
+ */
+async function loadChapterQuizQuestions(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  tx: any,
+  before: BeforeChapter[],
+  after: ChapterInput[],
+): Promise<Map<string, string[]>> {
+  const ids = [
+    ...before.map((chapter) => chapter.quizId),
+    ...after.map((chapter) => chapter.quizId),
+  ].filter((id): id is string => Boolean(id));
+
+  const summaries = new Map<string, string[]>();
+  if (ids.length === 0) return summaries;
+
+  const rows = await tx
+    .select({ id: quiz.id, questions: quiz.questions })
+    .from(quiz)
+    .where(inArray(quiz.id, [...new Set(ids)]));
+
+  for (const row of rows) {
+    summaries.set(row.id, summarizeQuestions(row.questions));
+  }
+  return summaries;
+}
+
+/**
  * Field-level diff of a chapter-set replacement (updateCourse deletes and
  * reinserts every chapter, so nothing downstream can see what moved — block
  * edits used to audit as "No field-level changes recorded").
@@ -1089,6 +1300,7 @@ function hasChapterContentChanged(
 function diffChapterSet(
   before: BeforeChapter[],
   after: ChapterInput[],
+  quizQuestionsById: Map<string, string[]> = new Map(),
 ): AuditChanges {
   const changes: AuditChanges = {};
 
@@ -1134,6 +1346,22 @@ function diffChapterSet(
     changes[chapterKey(title, field)] = { from, to };
   };
 
+  // A chapter quiz is often re-created on save. Auditing the raw quiz id
+  // showed two UUIDs and told the reviewer nothing; compare the question
+  // labels instead so the entry says which questions were added, edited or
+  // removed. A re-created quiz with identical questions records nothing.
+  const putQuizQuestions = (
+    title: string,
+    fromQuizId: string | null | undefined,
+    toQuizId: string | null | undefined,
+  ): void => {
+    if (isSameValue(fromQuizId, toQuizId)) return;
+    const from = fromQuizId ? (quizQuestionsById.get(fromQuizId) ?? []) : [];
+    const to = toQuizId ? (quizQuestionsById.get(toQuizId) ?? []) : [];
+    if (isSameValue(from, to)) return;
+    changes[chapterKey(title, 'quizQuestions')] = { from, to };
+  };
+
   for (const { b, a } of pairs) {
     const title = a.titleEn || b.titleEn;
     put(title, 'titleEn', b.titleEn, a.titleEn);
@@ -1150,10 +1378,10 @@ function diffChapterSet(
       summarizeBlocks(a.blocks || []),
     );
     // The chapter row also carries the procedure link and the quiz wiring —
-    // without these a course save that only attaches/detaches a quiz audited
-    // as an update with no field-level changes.
+    // without these a course save that only attaches/detaches a procedure or
+    // quiz audited as an update with no field-level changes.
     put(title, 'procedureId', b.procedureId, a.procedureId);
-    put(title, 'quizId', b.quizId, a.quizId);
+    putQuizQuestions(title, b.quizId, a.quizId);
     put(title, 'minCorrectAnswers', b.minCorrectAnswers, a.minCorrectAnswers);
   }
 

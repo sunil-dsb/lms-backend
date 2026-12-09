@@ -33,6 +33,7 @@ import {
   isSameValue,
   type AuditActor,
 } from '../audit/audit.service.ts';
+import * as notificationsService from '../v1/notifications.service.ts';
 
 function blockKinds(blocks: unknown[]): Set<string> {
   return new Set(
@@ -476,6 +477,7 @@ export async function syncEmployeeCourses(
   const [emp] = await runner
     .select({
       id: employees.id,
+      userId: employees.userId,
       locationId: employees.locationId,
       jobIds: employees.jobIds,
       stationIds: employees.stationIds,
@@ -491,6 +493,7 @@ export async function syncEmployeeCourses(
 
   type CourseRow = {
     id: string;
+    titleEn: string;
     contentRevision: number;
     assignUsers: string[] | null;
     stationIds: string[] | null;
@@ -501,6 +504,7 @@ export async function syncEmployeeCourses(
   const allCourses: CourseRow[] = await runner
     .select({
       id: trainingCourses.id,
+      titleEn: trainingCourses.titleEn,
       contentRevision: trainingCourses.contentRevision,
       assignUsers: trainingCourses.assignUsers,
       stationIds: trainingCourses.stationIds,
@@ -575,7 +579,8 @@ export async function syncEmployeeCourses(
     return 0;
   }
 
-  let newlyAssignedCount = 0;
+  const newlyAssigned: Array<{ id: string; title: string; dueDate: string }> =
+    [];
 
   for (const course of coursesToAssign) {
     const [durationSource] = await runner
@@ -612,7 +617,7 @@ export async function syncEmployeeCourses(
       .orderBy(asc(trainingChapters.number))
       .limit(1);
 
-    await runner
+    const [insertedAssignment] = await runner
       .insert(trainingCourseAssignments)
       .values({
         courseId: course.id,
@@ -627,7 +632,8 @@ export async function syncEmployeeCourses(
           trainingCourseAssignments.courseId,
           trainingCourseAssignments.employeeId,
         ],
-      });
+      })
+      .returning({ courseId: trainingCourseAssignments.courseId });
 
     const currentUsers = course.assignUsers || [];
     if (!currentUsers.includes(employeeId)) {
@@ -640,10 +646,67 @@ export async function syncEmployeeCourses(
         .where(eq(trainingCourses.id, course.id));
     }
 
-    newlyAssignedCount++;
+    // Only count (and later notify) rows we actually inserted — a concurrent
+    // request may have assigned the same course first, in which case the
+    // conflict returns no row and the other request owns the notification.
+    if (insertedAssignment) {
+      newlyAssigned.push({
+        id: course.id,
+        title: course.titleEn,
+        dueDate: dueDateStr,
+      });
+    }
   }
 
-  return newlyAssignedCount;
+  // Tell the employee about the newly auto-assigned courses (in-app + email,
+  // respecting their notification preferences). Fire-and-forget: sync runs
+  // inside request handlers and transactions, so a slow email must never block
+  // the response or hold the transaction open. This is the last step before
+  // commit in every caller, so a rollback here is only a lost notification.
+  const userId = emp.userId;
+  const [firstCourse] = newlyAssigned;
+  if (userId && firstCourse) {
+    const courseIds = newlyAssigned.map((c) => c.id);
+    const payload =
+      newlyAssigned.length === 1
+        ? {
+            title: `New course assigned: ${firstCourse.title}`,
+            message: `You have been assigned "${firstCourse.title}" (due ${firstCourse.dueDate}).`,
+            actionUrl: `/courses/${firstCourse.id}`,
+            metadata: {
+              courseIds,
+              courseTitle: firstCourse.title,
+              courseCount: 1,
+              dueDate: firstCourse.dueDate,
+              autoAssigned: true,
+            },
+          }
+        : {
+            title: `${newlyAssigned.length} new courses assigned`,
+            message: `You have been assigned ${newlyAssigned.length} new courses. Open your training to review them.`,
+            actionUrl: '/courses',
+            metadata: {
+              courseIds,
+              courseCount: newlyAssigned.length,
+              autoAssigned: true,
+            },
+          };
+
+    void notificationsService
+      .notify(userId, 'course_assigned', payload, {
+        idempotencyKey: `auto_assign:${employeeId}:${[...courseIds]
+          .sort()
+          .join('.')}`,
+      })
+      .catch((err: unknown) => {
+        logger.error(
+          { err, employeeId },
+          'Failed to send auto-assignment notifications',
+        );
+      });
+  }
+
+  return newlyAssigned.length;
 }
 
 /** Backward-compatible alias for existing callers. */
@@ -914,7 +977,7 @@ export async function assignCourse(
   },
   actor: AuditActor,
 ): Promise<{ courseId: string; assignedCount: number; assignUsers: string[] }> {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select({
         id: trainingCourses.id,
@@ -1194,8 +1257,46 @@ export async function assignCourse(
       courseId,
       assignedCount: targetEmployeeIds.length,
       assignUsers: nextUsers,
+      _notifyEmployeeIds: targetEmployeeIds,
+      _courseTitle: existing.titleEn,
+      _dueDate: assignmentDueDate,
     };
   });
+
+  if (result._notifyEmployeeIds.length > 0) {
+    db.select({ userId: employees.userId })
+      .from(employees)
+      .where(inArray(employees.id, result._notifyEmployeeIds))
+      .then((rows) => {
+        const userIds = rows
+          .map((r) => r.userId)
+          .filter((id): id is string => Boolean(id));
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(userIds, 'course_assigned', {
+          title: `New course assigned: ${result._courseTitle}`,
+          message: `You have been assigned "${result._courseTitle}" (due ${result._dueDate}).`,
+          actionUrl: `/courses/${courseId}`,
+          metadata: {
+            courseId,
+            courseTitle: result._courseTitle,
+            courseCount: 1,
+            dueDate: result._dueDate,
+          },
+        });
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId },
+          'Failed to send course_assigned notifications',
+        );
+      });
+  }
+
+  return {
+    courseId: result.courseId,
+    assignedCount: result.assignedCount,
+    assignUsers: result.assignUsers,
+  };
 }
 
 /**
@@ -1212,7 +1313,7 @@ export async function unassignCourse(
 }> {
   const employeeIds = Array.from(new Set(input.employeeIds));
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select({
         id: trainingCourses.id,
@@ -1290,8 +1391,48 @@ export async function unassignCourse(
       courseId,
       unassignedCount: employeeIds.length,
       remainingCount: nextUsers.length,
+      _courseTitle: existing.titleEn,
     };
   });
+
+  if (employeeIds.length > 0) {
+    db.select({ userId: employees.userId })
+      .from(employees)
+      .where(inArray(employees.id, employeeIds))
+      .then((rows) => {
+        const userIds = rows
+          .map((r) => r.userId)
+          .filter((id): id is string => Boolean(id));
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(
+          userIds,
+          'course_archived',
+          {
+            title: `Course unassigned: ${result._courseTitle}`,
+            message: `You are no longer assigned to "${result._courseTitle}".`,
+            actionUrl: `/courses`,
+            metadata: {
+              courseId,
+              courseTitle: result._courseTitle,
+              reason: 'unassigned',
+            },
+          },
+          { skipEmail: true },
+        );
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId },
+          'Failed to send course_archived notifications',
+        );
+      });
+  }
+
+  return {
+    courseId: result.courseId,
+    unassignedCount: result.unassignedCount,
+    remainingCount: result.remainingCount,
+  };
 }
 
 /**
@@ -1312,7 +1453,7 @@ export async function updateAssignmentDueDates(
 }> {
   const employeeIds = Array.from(new Set(input.employeeIds));
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [course] = await tx
       .select({
         id: trainingCourses.id,
@@ -1395,8 +1536,65 @@ export async function updateAssignmentDueDates(
       courseId,
       dueDate: input.dueDate,
       updatedCount,
+      _courseTitle: course.titleEn,
     };
   });
+
+  if (result.updatedCount > 0 && employeeIds.length > 0) {
+    Promise.all([
+      db
+        .select({ userId: employees.userId })
+        .from(employees)
+        .where(inArray(employees.id, employeeIds)),
+      db
+        .select({ userId: employees.userId })
+        .from(employees)
+        .where(
+          and(
+            inArray(employees.role, ['supervisor', 'manager']),
+            eq(employees.status, 'active'),
+          ),
+        ),
+      notificationsService.getSuperAdminUserIds(),
+    ])
+      .then(([empRows, oversightRows, adminUserIds]) => {
+        const userIds = Array.from(
+          new Set([
+            ...empRows
+              .map((r) => r.userId)
+              .filter((id): id is string => Boolean(id)),
+            ...oversightRows
+              .map((r) => r.userId)
+              .filter((id): id is string => Boolean(id)),
+            ...adminUserIds,
+          ]),
+        );
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(userIds, 'course_updated', {
+          title: `Due date updated: ${result._courseTitle}`,
+          message: `The due date for "${result._courseTitle}" has been updated to ${result.dueDate}.`,
+          actionUrl: `/courses/${courseId}`,
+          metadata: {
+            courseId,
+            courseTitle: result._courseTitle,
+            changeType: 'due_date',
+            dueDate: result.dueDate,
+          },
+        });
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId },
+          'Failed to send course_updated notifications',
+        );
+      });
+  }
+
+  return {
+    courseId: result.courseId,
+    dueDate: result.dueDate,
+    updatedCount: result.updatedCount,
+  };
 }
 
 /**

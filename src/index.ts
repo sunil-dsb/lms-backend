@@ -2,6 +2,7 @@ import config from './config/env.ts';
 import app from './app.ts';
 import { logger } from './config/logger.ts';
 import { closeDb, sql } from './db/client.ts';
+import { startNotificationCron } from './jobs/notifications.cron.ts';
 
 // Server entrypoint
 const server = app.listen(config.port, () => {
@@ -10,6 +11,7 @@ const server = app.listen(config.port, () => {
   sql<{ ok: number }[]>`select 1 as ok`
     .then(() => {
       console.log('✅ Database connected successfully');
+      startNotificationCron();
     })
     .catch((err) => {
       console.error('❌ Database connection failed:', err);

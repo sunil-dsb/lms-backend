@@ -78,6 +78,7 @@ export const employees = pgTable(
     requirePasswordChange: pgBoolean('require_password_change')
       .notNull()
       .default(true),
+    profileCompleted: pgBoolean('profile_completed').notNull().default(false),
 
     // Personal & Contact
     dateOfBirth: text('date_of_birth'),
@@ -112,6 +113,9 @@ export const employees = pgTable(
     // Used by location delete checks and the ON DELETE restrict FK check.
     byLocation: index('employees_location_idx').on(t.locationId),
     byRole: index('employees_role_idx').on(t.role),
+    byProfileCompleted: index('employees_profile_completed_idx').on(
+      t.profileCompleted,
+    ),
   }),
 );
 

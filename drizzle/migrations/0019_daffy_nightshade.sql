@@ -1,0 +1,2 @@
+ALTER TABLE "employees" ADD COLUMN "profile_completed" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE INDEX "employees_profile_completed_idx" ON "employees" USING btree ("profile_completed");

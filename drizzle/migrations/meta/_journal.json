@@ -127,6 +127,20 @@
       "when": 1796286400000,
       "tag": "0017_course_review_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796280119246,
+      "tag": "0018_stormy_mimic",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796363558673,
+      "tag": "0019_daffy_nightshade",
+      "breakpoints": true
     }
   ]
 }

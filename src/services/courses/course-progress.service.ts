@@ -1,4 +1,6 @@
 import ApiError from '../../shared/utils/ApiError.ts';
+import * as notificationsService from '../v1/notifications.service.ts';
+import { logger } from '../../config/logger.ts';
 import { and, asc, eq, gt, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
@@ -55,7 +57,7 @@ export async function completeCurrentChapter(
   chapterId: string,
   employeeId: string,
 ) {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [assignment] = await tx
       .select({
         id: trainingCourseAssignments.id,
@@ -149,18 +151,13 @@ export async function completeCurrentChapter(
 
     const completedAt = new Date();
     let courseVersion: number | null = null;
-    let courseContentRevision: number | null = null;
     if (!nextChapter) {
       const [crs] = await tx
-        .select({
-          version: trainingCourses.version,
-          contentRevision: trainingCourses.contentRevision,
-        })
+        .select({ version: trainingCourses.version })
         .from(trainingCourses)
         .where(eq(trainingCourses.id, courseId))
         .limit(1);
       courseVersion = crs?.version ?? 1;
-      courseContentRevision = crs?.contentRevision ?? 1;
     }
 
     await tx
@@ -170,11 +167,7 @@ export async function completeCurrentChapter(
         courseCompletedAt: nextChapter ? null : completedAt,
         ...(nextChapter
           ? {}
-          : {
-              needsRetake: false,
-              completedVersion: courseVersion,
-              reviewedRevision: courseContentRevision ?? 1,
-            }),
+          : { needsRetake: false, completedVersion: courseVersion }),
       })
       .where(
         and(
@@ -190,6 +183,45 @@ export async function completeCurrentChapter(
       courseCompletedAt: nextChapter ? null : completedAt,
     };
   });
+
+  if (result.courseCompletedAt) {
+    Promise.all([
+      db
+        .select({ userId: employees.userId })
+        .from(employees)
+        .where(eq(employees.id, employeeId))
+        .limit(1),
+      db
+        .select({ titleEn: trainingCourses.titleEn })
+        .from(trainingCourses)
+        .where(eq(trainingCourses.id, courseId))
+        .limit(1),
+    ])
+      .then(([empRows, courseRows]) => {
+        const userId = empRows[0]?.userId;
+        const courseTitle = courseRows[0]?.titleEn ?? 'your course';
+        if (!userId) return;
+        return notificationsService.notify(
+          userId,
+          'course_completed',
+          {
+            title: `Course completed: ${courseTitle}`,
+            message: `Congratulations! You have completed "${courseTitle}".`,
+            actionUrl: `/courses/${courseId}`,
+            metadata: { courseId, courseTitle },
+          },
+          { skipEmail: true },
+        );
+      })
+      .catch((err) => {
+        logger.error(
+          { err, courseId, employeeId },
+          'Failed to send course_completed notification',
+        );
+      });
+  }
+
+  return result;
 }
 
 /**

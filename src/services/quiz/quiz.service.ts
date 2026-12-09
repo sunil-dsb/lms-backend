@@ -161,6 +161,37 @@ export async function listQuizzes(
   return formatPaginatedResult(items, countRes?.total ?? 0, page, limit);
 }
 
+/**
+ * Lightweight id → name/question lookup for audit-log references. Quiz
+ * questions can be large, so the audit page must not page through the full
+ * list endpoint just to resolve a handful of names and question labels.
+ */
+export async function listQuizRefs(): Promise<
+  Array<{
+    id: string;
+    nameEn: string;
+    nameEs: string;
+    questions: string[];
+  }>
+> {
+  const rows = await db
+    .select({
+      id: quiz.id,
+      nameEn: quiz.nameEn,
+      nameEs: quiz.nameEs,
+      questions: quiz.questions,
+    })
+    .from(quiz)
+    .orderBy(desc(quiz.createdAt));
+
+  return rows.map((row) => ({
+    id: row.id,
+    nameEn: row.nameEn,
+    nameEs: row.nameEs,
+    questions: summarizeQuestions(row.questions),
+  }));
+}
+
 export async function updateQuiz(
   id: string,
   input: UpdateQuizInput,

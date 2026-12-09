@@ -17,6 +17,16 @@ const envVarsSchema = z.object({
   FRONTEND_BASE_URL: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
 
+  // Hostinger SMTP
+  SMTP_HOST: z.string().default('smtp.hostinger.com'),
+  SMTP_PORT: z.preprocess(
+    (val) => (typeof val === 'string' ? parseInt(val, 10) : val),
+    z.number().default(465),
+  ),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  SMTP_FROM: z.string().default('support@baysics.app'),
+
   // Cloudflare R2
   R2_ACCOUNT_ID: z.string().optional(),
   R2_ENDPOINT: z.string().optional(),
@@ -70,7 +80,7 @@ const config = {
     new Set(
       [
         envVars.FRONTEND_BASE_URL,
-        'http://localhost:3000',
+        'http://localhost:3001',
         'http://127.0.0.1:3000',
         'https://lms.baysics.app',
         'https://www.lms.baysics.app',
@@ -84,6 +94,13 @@ const config = {
       : 'http://localhost:3000')
   ).replace(/\/+$/, ''),
   resendApiKey: envVars.RESEND_API_KEY,
+  smtp: {
+    host: envVars.SMTP_HOST,
+    port: envVars.SMTP_PORT,
+    user: envVars.SMTP_USER,
+    pass: envVars.SMTP_PASS,
+    from: envVars.SMTP_FROM,
+  },
   r2AccountId: envVars.R2_ACCOUNT_ID,
   r2Endpoint:
     envVars.R2_ENDPOINT ||

@@ -15,3 +15,4 @@ export * from './training-chapters.schema.ts';
 export * from './training-course-assignments.schema.ts';
 export * from './training-course-revision-history.schema.ts';
 export * from './audit-logs.schema.ts';
+export * from './notifications.schema.ts';
