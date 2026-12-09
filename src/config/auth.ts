@@ -14,7 +14,7 @@ import {
   employees,
 } from '../db/index.ts';
 import { eq } from 'drizzle-orm';
-import { resend } from '../shared/utils/ResendClient.ts';
+import { sendEmail } from '../shared/utils/EmailClient.ts';
 import { inviteEmailTemplate } from '../templates/emails/auth/invite.template.ts';
 import { passwordResetTemplate } from '../templates/emails/auth/password-reset.template.ts';
 
@@ -77,24 +77,17 @@ export const auth = betterAuth({
         console.log(`[DEBUG - MAGIC LINK]: ${invitationUrl}`);
         magicLinkUrls.set(email, url); // we can still set the ugly url in cache for Postman tests
 
-        // Send email via Resend
+        // Send email via Nodemailer
         try {
           const html = inviteEmailTemplate(emp.name, invitationUrl);
-          const { data, error } = await resend.emails.send({
-            from: 'Alimentaria Mexicana <mihpros@mail.logiccloud.in>',
+          await sendEmail({
             to: email,
             subject: 'Welcome to Alimentaria Mexicana LMS',
             html,
           });
-          if (error) {
-            console.error('[MAGIC LINK] Resend API error:', error);
-          } else {
-            console.log(
-              `[MAGIC LINK] Email sent successfully to ${email}, id: ${data?.id}`,
-            );
-          }
+          console.log(`[MAGIC LINK] Email sent successfully to ${email}`);
         } catch (error) {
-          console.error('[MAGIC LINK] Failed to send email via Resend:', error);
+          console.error('[MAGIC LINK] Failed to send email:', error);
         }
       },
     }),
@@ -129,19 +122,12 @@ export const auth = betterAuth({
             `We received a request to reset your password. Use the verification code below to proceed. It expires in <strong>10 minutes</strong>.`,
             otp,
           );
-          const { data, error } = await resend.emails.send({
-            from: 'Alimentaria Mexicana <mihpros@mail.logiccloud.in>',
+          await sendEmail({
             to: email,
             subject: 'Your Password Reset Code',
             html,
           });
-          if (error) {
-            console.error('[EMAIL OTP] Resend API error:', error);
-          } else {
-            console.log(
-              `[EMAIL OTP] Reset OTP sent successfully to ${email}, id: ${data?.id}`,
-            );
-          }
+          console.log(`[EMAIL OTP] Reset OTP sent successfully to ${email}`);
         } catch (error) {
           console.error('[EMAIL OTP] Failed to send OTP email:', error);
         }
