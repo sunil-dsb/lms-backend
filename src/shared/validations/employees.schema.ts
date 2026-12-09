@@ -119,7 +119,11 @@ export const baseEmployeeSchema = z.object({
     .string()
     .trim()
     .min(1, 'Name is required')
-    .max(120, 'Name must not exceed 120 characters'),
+    .max(120, 'Name must not exceed 120 characters')
+    .regex(
+      /^[\p{L}\s.'-]+$/u,
+      'Name can only contain letters, spaces, hyphens, apostrophes, and periods',
+    ),
   email: z.string().email('Please enter a valid email address').toLowerCase(),
   locationId: z
     .string()
