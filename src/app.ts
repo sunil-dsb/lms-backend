@@ -24,7 +24,7 @@ function formatTimestamp(d: Date): string {
     `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
   );
 }
-
+// comment
 app.use((req: Request, res: Response, next) => {
   const start = Date.now();
   res.on('finish', () => {
