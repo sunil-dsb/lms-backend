@@ -5,6 +5,9 @@ let transporter: Transporter | null = null;
 
 function getTransporter(): Transporter | null {
   if (!config.smtp.user || !config.smtp.pass) {
+    console.warn(
+      '[EMAIL CLIENT] SMTP disabled — missing SMTP_USER or SMTP_PASS env variable',
+    );
     return null;
   }
 
