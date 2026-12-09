@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 // `tsc` only emits .js for .ts inputs, so non-TS assets that are read at
 // runtime (the OpenAPI yaml specs in src/shared/schemas) never reach dist/.
 // This mirrors them into dist/ after every build.
-const ASSET_EXTENSIONS = ['.yaml', '.yml'];
+const ASSET_EXTENSIONS = ['.yaml', '.yml', '.html'];
 
 const rootDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
