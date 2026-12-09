@@ -18,9 +18,7 @@ import {
   resetPasswordWithOtpService,
   getSessionService,
 } from '../../services/auth/auth.service.ts';
-import {
-  completeProfileTransaction,
-} from '../../services/employee/employee.service.ts';
+import { completeProfileTransaction } from '../../services/employee/employee.service.ts';
 import config from '../../config/index.ts';
 import { hashPassword } from 'better-auth/crypto';
 import ApiError from '../../shared/utils/ApiError.ts';
@@ -420,9 +418,15 @@ export const completeProfile = catchAsync(
     }
 
     if (employee.status !== 'active') {
-      throw new ApiError('Employee must be active to complete profile', 403, true, '', {
-        code: 'EMPLOYEE_NOT_ACTIVE',
-      });
+      throw new ApiError(
+        'Employee must be active to complete profile',
+        403,
+        true,
+        '',
+        {
+          code: 'EMPLOYEE_NOT_ACTIVE',
+        },
+      );
     }
 
     // If password is provided (shouldn't happen normally, but just in case), hash and update
@@ -431,10 +435,15 @@ export const completeProfile = catchAsync(
       await db
         .update(account)
         .set({ password: passwordHash, updatedAt: new Date() })
-        .where(and(eq(account.userId, userId), eq(account.providerId, 'credential')));
+        .where(
+          and(eq(account.userId, userId), eq(account.providerId, 'credential')),
+        );
     }
 
-    const { employee: updated } = await completeProfileTransaction(employee.id, profileData);
+    const { employee: updated } = await completeProfileTransaction(
+      employee.id,
+      profileData,
+    );
 
     let stationDetails: { id: string; name: string }[] = [];
     if (updated.stationIds && updated.stationIds.length > 0) {

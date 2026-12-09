@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { verifySmtpConnection, sendEmail } from '../src/shared/utils/EmailClient.ts';
+import {
+  verifySmtpConnection,
+  sendEmail,
+} from '../src/shared/utils/EmailClient.ts';
 import { baysicsReadyTemplate } from '../src/templates/emails/promo.templates.ts';
 import config from '../src/config/env.ts';
 
@@ -15,7 +18,9 @@ async function main() {
     process.exit(1);
   }
 
-  console.log(`Connecting to SMTP (${config.smtp.host}:${config.smtp.port})...`);
+  console.log(
+    `Connecting to SMTP (${config.smtp.host}:${config.smtp.port})...`,
+  );
   const ok = await verifySmtpConnection();
   if (!ok) {
     console.error('❌ SMTP connection failed');
@@ -29,12 +34,21 @@ async function main() {
     ? fs.readdirSync(assetsDir).find((f) => f.toLowerCase().endsWith('.pdf'))
     : undefined;
 
-  const attachments: Array<{ filename: string; path: string; cid?: string }> = [];
+  const attachments: Array<{ filename: string; path: string; cid?: string }> =
+    [];
   if (fs.existsSync(heroPath)) {
-    attachments.push({ filename: 'hero.webp', path: heroPath, cid: 'hero-kitchen' });
+    attachments.push({
+      filename: 'hero.webp',
+      path: heroPath,
+      cid: 'hero-kitchen',
+    });
   }
   if (fs.existsSync(ganeshPath)) {
-    attachments.push({ filename: 'ganesh.png', path: ganeshPath, cid: 'ganesh' });
+    attachments.push({
+      filename: 'ganesh.png',
+      path: ganeshPath,
+      cid: 'ganesh',
+    });
   }
   if (pdfFile) {
     attachments.push({
@@ -43,7 +57,9 @@ async function main() {
     });
     console.log(`📎 Attaching PDF: ${pdfFile}`);
   } else {
-    console.log('ℹ️ No PDF found in src/templates/ — sending without PDF attachment');
+    console.log(
+      'ℹ️ No PDF found in src/templates/ — sending without PDF attachment',
+    );
   }
 
   const tpl = baysicsReadyTemplate({
