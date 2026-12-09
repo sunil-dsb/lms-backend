@@ -73,12 +73,26 @@ export async function sendInviteMagicLink(input: {
     appUrl: inviteUrl,
   });
 
-  await sendEmail({
-    to: input.email,
-    subject: tpl.subject,
-    html: tpl.html,
-    text: `You're on the team! Open Baysics: ${inviteUrl}`,
-  });
+  try {
+    const emailRes = await sendEmail({
+      to: input.email,
+      subject: tpl.subject,
+      html: tpl.html,
+      text: `You're on the team! Open Baysics: ${inviteUrl}`,
+    });
+    if (!emailRes.ok) {
+      console.error(
+        `[INVITE EMAIL] Failed to send to ${input.email}: ${emailRes.error ?? 'Unknown error'}`,
+      );
+    } else {
+      console.log(
+        `[INVITE EMAIL] Sent successfully to ${input.email} (messageId: ${emailRes.messageId ?? 'n/a'})`,
+      );
+    }
+  } catch (error) {
+    console.error(`[INVITE EMAIL] Failed to send to ${input.email}:`, error);
+    throw error;
+  }
 
   return inviteUrl;
 }

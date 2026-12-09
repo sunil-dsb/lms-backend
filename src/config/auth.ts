@@ -15,7 +15,6 @@ import {
 } from '../db/index.ts';
 import { eq } from 'drizzle-orm';
 import { sendEmail } from '../shared/utils/EmailClient.ts';
-import { inviteEmailTemplate } from '../templates/emails/auth/invite.template.ts';
 import { passwordResetTemplate } from '../templates/emails/auth/password-reset.template.ts';
 
 /**
@@ -77,18 +76,19 @@ export const auth = betterAuth({
         console.log(`[DEBUG - MAGIC LINK]: ${invitationUrl}`);
         magicLinkUrls.set(email, url); // we can still set the ugly url in cache for Postman tests
 
-        // Send email via Nodemailer
-        try {
-          const html = inviteEmailTemplate(emp.name, invitationUrl);
-          await sendEmail({
-            to: email,
-            subject: 'Welcome to Alimentaria Mexicana LMS',
-            html,
-          });
-          console.log(`[MAGIC LINK] Email sent successfully to ${email}`);
-        } catch (error) {
-          console.error('[MAGIC LINK] Failed to send email:', error);
-        }
+        // Duplicate invite email disabled — employee.service.ts sends the single
+        // source-of-truth invite email (`addedToTeamTemplate`) via sendEmail.
+        // try {
+        //   const html = inviteEmailTemplate(emp.name, invitationUrl);
+        //   await sendEmail({
+        //     to: email,
+        //     subject: 'Welcome to Alimentaria Mexicana LMS',
+        //     html,
+        //   });
+        //   console.log(`[MAGIC LINK] Email sent successfully to ${email}`);
+        // } catch (error) {
+        //   console.error('[MAGIC LINK] Failed to send email:', error);
+        // }
       },
     }),
 
