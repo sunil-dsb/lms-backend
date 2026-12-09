@@ -3,6 +3,7 @@ import {
   createQuiz,
   getQuiz,
   listQuizzes,
+  listQuizRefs,
   updateQuiz,
   deleteQuiz,
   checkAnswer,
@@ -41,6 +42,7 @@ quizRoute.post(
 
 // Public read routes (any logged-in employee)
 quizRoute.get('/', requireAuth, listQuizzes);
+quizRoute.get('/refs', requireAuth, listQuizRefs);
 quizRoute.get('/:id', requireAuth, getQuiz);
 quizRoute.post('/:id/check-answer', requireAuth, checkAnswer);
 quizRoute.post('/:id/check-answers', requireAuth, checkBatchAnswers);

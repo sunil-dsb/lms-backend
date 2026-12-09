@@ -40,6 +40,7 @@ import {
   recordAudit,
   diffChanges,
   summarizeBlocks,
+  summarizeQuestions,
   chapterContentSnapshot,
   isSameValue,
   type AuditActor,
@@ -764,7 +765,11 @@ export async function updateCourse(
         }
       }
 
-      chapterChanges = diffChapterSet(beforeChapters, input.chapters);
+      chapterChanges = diffChapterSet(
+        beforeChapters,
+        input.chapters,
+        await loadChapterQuizQuestions(tx, beforeChapters, input.chapters),
+      );
     }
 
     const currentChapterRows = await tx
@@ -1249,6 +1254,37 @@ function hasChapterContentChanged(
 }
 
 /**
+ * Question labels for every quiz referenced by the old and new chapter sets.
+ * Course saves often replace a chapter quiz with a freshly created row, so
+ * the audit compares quiz *content* (not opaque quiz ids) to say which
+ * questions were added, edited or removed.
+ */
+async function loadChapterQuizQuestions(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  tx: any,
+  before: BeforeChapter[],
+  after: ChapterInput[],
+): Promise<Map<string, string[]>> {
+  const ids = [
+    ...before.map((chapter) => chapter.quizId),
+    ...after.map((chapter) => chapter.quizId),
+  ].filter((id): id is string => Boolean(id));
+
+  const summaries = new Map<string, string[]>();
+  if (ids.length === 0) return summaries;
+
+  const rows = await tx
+    .select({ id: quiz.id, questions: quiz.questions })
+    .from(quiz)
+    .where(inArray(quiz.id, [...new Set(ids)]));
+
+  for (const row of rows) {
+    summaries.set(row.id, summarizeQuestions(row.questions));
+  }
+  return summaries;
+}
+
+/**
  * Field-level diff of a chapter-set replacement (updateCourse deletes and
  * reinserts every chapter, so nothing downstream can see what moved — block
  * edits used to audit as "No field-level changes recorded").
@@ -1264,6 +1300,7 @@ function hasChapterContentChanged(
 function diffChapterSet(
   before: BeforeChapter[],
   after: ChapterInput[],
+  quizQuestionsById: Map<string, string[]> = new Map(),
 ): AuditChanges {
   const changes: AuditChanges = {};
 
@@ -1309,6 +1346,22 @@ function diffChapterSet(
     changes[chapterKey(title, field)] = { from, to };
   };
 
+  // A chapter quiz is often re-created on save. Auditing the raw quiz id
+  // showed two UUIDs and told the reviewer nothing; compare the question
+  // labels instead so the entry says which questions were added, edited or
+  // removed. A re-created quiz with identical questions records nothing.
+  const putQuizQuestions = (
+    title: string,
+    fromQuizId: string | null | undefined,
+    toQuizId: string | null | undefined,
+  ): void => {
+    if (isSameValue(fromQuizId, toQuizId)) return;
+    const from = fromQuizId ? (quizQuestionsById.get(fromQuizId) ?? []) : [];
+    const to = toQuizId ? (quizQuestionsById.get(toQuizId) ?? []) : [];
+    if (isSameValue(from, to)) return;
+    changes[chapterKey(title, 'quizQuestions')] = { from, to };
+  };
+
   for (const { b, a } of pairs) {
     const title = a.titleEn || b.titleEn;
     put(title, 'titleEn', b.titleEn, a.titleEn);
@@ -1325,10 +1378,10 @@ function diffChapterSet(
       summarizeBlocks(a.blocks || []),
     );
     // The chapter row also carries the procedure link and the quiz wiring —
-    // without these a course save that only attaches/detaches a quiz audited
-    // as an update with no field-level changes.
+    // without these a course save that only attaches/detaches a procedure or
+    // quiz audited as an update with no field-level changes.
     put(title, 'procedureId', b.procedureId, a.procedureId);
-    put(title, 'quizId', b.quizId, a.quizId);
+    putQuizQuestions(title, b.quizId, a.quizId);
     put(title, 'minCorrectAnswers', b.minCorrectAnswers, a.minCorrectAnswers);
   }
 

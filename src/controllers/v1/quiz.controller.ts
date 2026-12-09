@@ -77,6 +77,19 @@ export const listQuizzes = catchAsync(
   },
 );
 
+// GET /api/v1/quizzes/refs
+export const listQuizRefs = catchAsync(
+  async (_req: Request, res: Response): Promise<void> => {
+    const quizzes = await quizzesService.listQuizRefs();
+
+    res.status(200).json(
+      ApiResponse.success('Quiz references fetched successfully', {
+        quizzes,
+      }),
+    );
+  },
+);
+
 // PATCH /api/v1/quizzes/:id  (super_admin only)
 export const updateQuiz = catchAsync(
   async (req: Request, res: Response): Promise<void> => {
