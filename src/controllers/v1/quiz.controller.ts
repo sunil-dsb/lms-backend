@@ -57,8 +57,32 @@ export const getQuiz = catchAsync(
     }
 
     const quiz = await quizzesService.getQuiz(quizId);
+    const role = req.employee?.role ?? req.user?.role;
+    const canSeeAnswers = role === 'super_admin' || role === 'manager';
 
-    res.status(200).json(ApiResponse.success('Quiz fetched', { quiz }));
+    const sanitizedQuiz = canSeeAnswers
+      ? quiz
+      : {
+          ...quiz,
+          questions: Array.isArray(quiz.questions)
+            ? quiz.questions.map((q: Record<string, unknown>) => {
+                const { correctOption: _co, isCorrect: _ic, ...rest } = q;
+                if (Array.isArray(rest.options)) {
+                  rest.options = rest.options.map(
+                    (opt: Record<string, unknown>) => {
+                      const { isCorrect: _optIc, ...optRest } = opt;
+                      return optRest;
+                    },
+                  );
+                }
+                return rest;
+              })
+            : quiz.questions,
+        };
+
+    res
+      .status(200)
+      .json(ApiResponse.success('Quiz fetched', { quiz: sanitizedQuiz }));
   },
 );
 

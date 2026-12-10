@@ -79,6 +79,9 @@ export const employees = pgTable(
       .notNull()
       .default(true),
     profileCompleted: pgBoolean('profile_completed').notNull().default(false),
+    supervisorPortalUnlocked: pgBoolean('supervisor_portal_unlocked')
+      .notNull()
+      .default(false),
 
     // Personal & Contact
     dateOfBirth: text('date_of_birth'),

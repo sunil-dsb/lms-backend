@@ -201,17 +201,59 @@ export async function completeCurrentChapter(
         const userId = empRows[0]?.userId;
         const courseTitle = courseRows[0]?.titleEn ?? 'your course';
         if (!userId) return;
-        return notificationsService.notify(
-          userId,
-          'course_completed',
-          {
-            title: `Course completed: ${courseTitle}`,
-            message: `Congratulations! You have completed "${courseTitle}".`,
-            actionUrl: `/courses/${courseId}`,
-            metadata: { courseId, courseTitle },
-          },
-          { skipEmail: true },
-        );
+        return notificationsService
+          .notify(
+            userId,
+            'course_completed',
+            {
+              title: `Course completed: ${courseTitle}`,
+              message: `Congratulations! You have completed "${courseTitle}".`,
+              actionUrl: `/courses/${courseId}`,
+              metadata: { courseId, courseTitle },
+            },
+            { skipEmail: true },
+          )
+          .then(async () => {
+            const [supRow] = await db
+              .select({
+                role: employees.role,
+                supervisorPortalUnlocked: employees.supervisorPortalUnlocked,
+              })
+              .from(employees)
+              .where(eq(employees.id, employeeId))
+              .limit(1);
+            if (
+              supRow?.role === 'supervisor' &&
+              !supRow.supervisorPortalUnlocked
+            ) {
+              const [pending] = await db
+                .select({ id: trainingCourseAssignments.id })
+                .from(trainingCourseAssignments)
+                .where(
+                  and(
+                    eq(trainingCourseAssignments.employeeId, employeeId),
+                    isNull(trainingCourseAssignments.courseCompletedAt),
+                  ),
+                )
+                .limit(1);
+              if (!pending) {
+                await db
+                  .update(employees)
+                  .set({ supervisorPortalUnlocked: true })
+                  .where(eq(employees.id, employeeId));
+                await notificationsService.notify(
+                  userId,
+                  'supervisor_unlocked',
+                  {
+                    title: 'Congratulations! Training complete',
+                    message:
+                      'You completed all your assigned training. Now you can manage your team.',
+                    actionUrl: '/admin/employees',
+                  },
+                );
+              }
+            }
+          });
       })
       .catch((err) => {
         logger.error(

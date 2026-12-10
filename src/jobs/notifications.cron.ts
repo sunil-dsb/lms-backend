@@ -184,38 +184,38 @@ export async function runDueAndOverdueNotifications(): Promise<void> {
         .where(eq(employeeSupervisors.employeeId, row.employeeId));
 
       const supIds = supIdsRows.map((s) => s.supervisorId);
-      if (supIds.length > 0) {
-        const mgrRows = await db
-          .select({ userId: employees.userId })
-          .from(supervisorManagers)
-          .innerJoin(employees, eq(supervisorManagers.managerId, employees.id))
-          .where(inArray(supervisorManagers.supervisorId, supIds));
+      // If the overdue user is a supervisor themselves, look up their manager directly
+      const targetSupIds = supIds.length > 0 ? supIds : [row.employeeId];
+      const mgrRows = await db
+        .select({ userId: employees.userId })
+        .from(supervisorManagers)
+        .innerJoin(employees, eq(supervisorManagers.managerId, employees.id))
+        .where(inArray(supervisorManagers.supervisorId, targetSupIds));
 
-        const mgrUserIds = mgrRows
-          .map((m) => m.userId)
-          .filter((id): id is string => Boolean(id));
+      const mgrUserIds = mgrRows
+        .map((m) => m.userId)
+        .filter((id): id is string => Boolean(id));
 
-        if (mgrUserIds.length > 0) {
-          await notificationsService.notifyMany(
-            mgrUserIds,
-            'course_overdue',
-            {
-              title: `Overdue training (3 days): ${empName}`,
-              message: `${empName} is 3 days overdue on "${row.courseTitle}".`,
-              actionUrl: courseUrl,
-              metadata: {
-                assignmentId: row.assignmentId,
-                courseId: row.courseId,
-                courseTitle: row.courseTitle,
-                employeeId: row.employeeId,
-                employeeName: empName,
-                escalationRole: 'manager',
-                daysOverdue: 3,
-              },
+      if (mgrUserIds.length > 0) {
+        await notificationsService.notifyMany(
+          mgrUserIds,
+          'course_overdue',
+          {
+            title: `Overdue training (3 days): ${empName}`,
+            message: `${empName} is 3 days overdue on "${row.courseTitle}".`,
+            actionUrl: courseUrl,
+            metadata: {
+              assignmentId: row.assignmentId,
+              courseId: row.courseId,
+              courseTitle: row.courseTitle,
+              employeeId: row.employeeId,
+              employeeName: empName,
+              escalationRole: 'manager',
+              daysOverdue: 3,
             },
-            { idempotencyKey: `overdue_3d_mgr:${row.assignmentId}` },
-          );
-        }
+          },
+          { idempotencyKey: `overdue_3d_mgr:${row.assignmentId}` },
+        );
       }
     }
 
