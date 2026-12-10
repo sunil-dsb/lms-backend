@@ -622,6 +622,7 @@ export async function updateEmployeeTransaction(
   let addedManagerIdsForEmployee: string[] = [];
   let addedSupervisorIdsForEmployee: string[] = [];
   let addedSubordinateSupervisorIds: string[] = [];
+  const changedFields: string[] = [];
   let addedSubordinateEmployeeIds: string[] = [];
 
   const result = await db.transaction(async (tx) => {
@@ -632,6 +633,12 @@ export async function updateEmployeeTransaction(
         userId: employees.userId,
         name: employees.name,
         role: employees.role,
+        locationId: employees.locationId,
+        stationIds: employees.stationIds,
+        jobIds: employees.jobIds,
+        hourlyRate: employees.hourlyRate,
+        startDate: employees.startDate,
+        languagePref: employees.languagePref,
       })
       .from(employees)
       .where(eq(employees.id, id))
@@ -694,6 +701,56 @@ export async function updateEmployeeTransaction(
           },
         );
     }
+
+    // Track changed profile fields for employee_updated notification
+    const sameIdSet = (a: string[] = [], b: string[] = []): boolean => {
+      if (a.length !== b.length) return false;
+      const sa = [...a].sort();
+      const sb = [...b].sort();
+      return sa.every((v, idx) => v === sb[idx]);
+    };
+    const normDate = (d: unknown): string =>
+      d instanceof Date
+        ? d.toISOString().slice(0, 10)
+        : String(d ?? '').slice(0, 10);
+
+    if (input.name !== undefined && input.name.trim() !== existing.name.trim())
+      changedFields.push('name');
+    if (
+      input.email !== undefined &&
+      input.email.trim().toLowerCase() !== existing.email.trim().toLowerCase()
+    )
+      changedFields.push('email');
+    if (
+      input.locationId !== undefined &&
+      input.locationId !== existing.locationId
+    )
+      changedFields.push('location');
+    if (
+      input.stationIds !== undefined &&
+      !sameIdSet(input.stationIds, existing.stationIds ?? [])
+    )
+      changedFields.push('stations');
+    if (
+      input.jobIds !== undefined &&
+      !sameIdSet(input.jobIds, existing.jobIds ?? [])
+    )
+      changedFields.push('job roles');
+    if (
+      input.hourlyRate !== undefined &&
+      Number(input.hourlyRate ?? 0) !== Number(existing.hourlyRate ?? 0)
+    )
+      changedFields.push('hourly rate');
+    if (
+      input.startDate !== undefined &&
+      normDate(input.startDate) !== normDate(existing.startDate)
+    )
+      changedFields.push('start date');
+    if (
+      input.languagePref !== undefined &&
+      input.languagePref !== existing.languagePref
+    )
+      changedFields.push('language preference');
 
     // Check email uniqueness if changed
     if (input.email && input.email !== existing.email) {
@@ -1026,6 +1083,33 @@ export async function updateEmployeeTransaction(
         logger.error(
           { err, employeeId: id, previousRole, newRole },
           'Failed to notify employee about role change',
+        );
+      });
+  }
+
+  if (
+    changedFields.length > 0 &&
+    changedEmployeeUserId &&
+    changedEmployeeUserId !== adminId
+  ) {
+    const profileUrl =
+      newRole === 'manager' || newRole === 'supervisor'
+        ? '/admin/profile'
+        : '/employee/profile';
+    void notificationsService
+      .notify(changedEmployeeUserId, 'employee_updated', {
+        title: 'Your profile was updated',
+        message: `An administrator updated your profile (${changedFields.join(', ')}).`,
+        actionUrl: profileUrl,
+        metadata: {
+          employeeId: id,
+          changedFields,
+        },
+      })
+      .catch((err) => {
+        logger.error(
+          { err, employeeId: id },
+          'Failed to send employee_updated notification',
         );
       });
   }
