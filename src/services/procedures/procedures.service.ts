@@ -1088,6 +1088,8 @@ export async function listProcedures(
     conditions.push(eq(procedures.isPromo, false));
   }
 
+  let completedCourseMatchForListing: SQL | undefined;
+
   if (filter.assignedEmployeeId) {
     const empId = filter.assignedEmployeeId;
     const hasStations = filter.stationIds && filter.stationIds.length > 0;
@@ -1129,6 +1131,7 @@ export async function listProcedures(
             )
           )
       )`;
+      completedCourseMatchForListing = completedCourseProcedureMatch;
       const visibilityMatches: SQL[] = [
         userMatch,
         completedCourseProcedureMatch,
@@ -1178,9 +1181,16 @@ export async function listProcedures(
     );
   }
 
-  // Hide procedures with showInListing=false from employee directory listings
+  // Hide procedures with showInListing=false from employee directory listings,
+  // unless the procedure is linked to a course the employee has completed.
   if (Boolean(filter.assignedEmployeeId) || filter.showInListing === true) {
-    conditions.push(eq(procedures.showInListing, true));
+    if (completedCourseMatchForListing) {
+      conditions.push(
+        or(eq(procedures.showInListing, true), completedCourseMatchForListing)!,
+      );
+    } else {
+      conditions.push(eq(procedures.showInListing, true));
+    }
   }
 
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
@@ -1245,6 +1255,7 @@ export async function listProcedures(
       { ...row.proc, subcategory: row.subcategory },
       { includeBody: filter.includeBody ?? false },
     );
+
     if (filter.assignedEmployeeId) {
       pub.isDirectlyAssigned = Boolean(
         row.proc.assignUsers &&
@@ -1283,8 +1294,9 @@ export async function listProcedures(
       const procedure = mapped[i];
       if (procedure) {
         procedure.hasUnreviewedChanges =
-          reviewedRevision !== undefined &&
-          (row.proc.contentRevision ?? 1) > reviewedRevision;
+          reviewedRevision !== undefined
+            ? (row.proc.contentRevision ?? 1) > reviewedRevision
+            : (row.proc.contentRevision ?? 1) > 1;
       }
     }
   }
@@ -1364,10 +1376,12 @@ export async function getProcedureBySlug(
       )
       .limit(1);
     const reviewedRevision = review?.reviewedRevision;
+    const effectiveReviewedRevision = reviewedRevision ?? 1;
     pub.hasUnreviewedChanges =
-      reviewedRevision !== undefined &&
-      (row.proc.contentRevision ?? 1) > reviewedRevision;
-    if (pub.hasUnreviewedChanges && reviewedRevision !== undefined) {
+      reviewedRevision !== undefined
+        ? (row.proc.contentRevision ?? 1) > reviewedRevision
+        : (row.proc.contentRevision ?? 1) > 1;
+    if (pub.hasUnreviewedChanges) {
       const [firstPendingBodyChange] = await db
         .select({
           previousBlocksEn: procedureRevisionHistory.previousBlocksEn,
@@ -1377,7 +1391,7 @@ export async function getProcedureBySlug(
         .where(
           and(
             eq(procedureRevisionHistory.procedureId, row.proc.id),
-            gt(procedureRevisionHistory.revision, reviewedRevision),
+            gt(procedureRevisionHistory.revision, effectiveReviewedRevision),
           ),
         )
         .orderBy(procedureRevisionHistory.revision)
