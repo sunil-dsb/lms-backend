@@ -25,7 +25,10 @@ import ApiError from '../../shared/utils/ApiError.ts';
 import ApiResponse from '../../shared/utils/ApiResponse.ts';
 import catchAsync from '../../shared/utils/catchAsync.ts';
 import { publicEmployee } from './employees.controller.ts';
-import { syncEmployeeStationCourses } from '../../services/courses/course-assignments.service.ts';
+import {
+  syncEmployeeStationCourses,
+  applyFutureHireCourseRules,
+} from '../../services/courses/course-assignments.service.ts';
 
 export const signUp = catchAsync(
   async (req: Request, res: Response): Promise<void> => {
@@ -236,6 +239,16 @@ export const setPassword = catchAsync(
         await syncEmployeeStationCourses(emp.id);
       } catch (err) {
         console.error('Failed to sync station courses on set-password:', err);
+      }
+
+      // Apply future-hire course assignment rules (e.g., supervisor-only courses)
+      try {
+        await applyFutureHireCourseRules(emp.id);
+      } catch (err) {
+        console.error(
+          'Failed to apply future hire course rules on set-password:',
+          err,
+        );
       }
 
       const [updated] = await db

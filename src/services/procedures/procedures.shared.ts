@@ -1,0 +1,500 @@
+import ApiError from '../../shared/utils/ApiError.ts';
+import crypto from 'node:crypto';
+import * as notificationsService from '../v1/notifications.service.ts';
+import { SQL, and, eq, inArray, sql, or } from 'drizzle-orm';
+
+import { db } from '../../db/client.ts';
+import { procedures, type ProcedureStatus } from '../../db/index.ts';
+
+import { logger } from '../../config/logger.ts';
+
+import {
+  procedureBodySchema,
+  type Block,
+  type ProcedureBody,
+} from '../../db/procedure.schema.ts';
+import { subcategories } from '../../db/subcategories.schema.ts';
+
+import { employees } from '../../db/employee.schema.ts';
+
+import {
+  publicSubcategory,
+  type PublicSubcategory,
+} from '../categories/subcategories.service.ts';
+
+// Wire shape returned by the API. Same fields as the row, with Date
+// serialised to ISO and the JSON bodies parsed back to objects so the
+// frontend can render without a second JSON.parse. category is the joined
+// Category row â€” null when the procedure has no category (the row's
+// category_id is null) or when the category was archived after this
+// procedure was created (FK SET NULL).
+export interface AssignedUserSummary {
+  id: string;
+  name: string;
+}
+
+export interface PublicProcedure {
+  id: string;
+  slug: string;
+  titleEn: string;
+  titleEs: string;
+  purposeEn: string;
+  purposeEs: string;
+  subcategory: PublicSubcategory | null;
+  stationIds: string[] | null;
+  quizId: string | null;
+  procedureImage: string | null;
+  assignUsers?: AssignedUserSummary[] | string[] | null;
+  isDirectlyAssigned?: boolean;
+  isPromo: boolean;
+  promoExpiresAt: string | null;
+  promoStartsAt: string | null;
+  promoAudience: 'station' | 'everyone';
+  status: ProcedureStatus;
+  previousStatus: ProcedureStatus | null;
+  version?: number;
+  contentRevision: number;
+  hasUnreviewedChanges?: boolean;
+  rootProcedureId?: string | null;
+  showInListing?: boolean;
+  changeSummaryEn?: string | null;
+  changeSummaryEs?: string | null;
+  previousBodyEn?: ProcedureBody | null;
+  previousBodyEs?: ProcedureBody | null;
+  bodyEn?: ProcedureBody;
+  bodyEs?: ProcedureBody;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Parse stored JSON bodies back to the API shape. Fall back to an empty
+ *  block list when the stored data doesn't validate â€” a single malformed row
+ *  shouldn't 400 the whole list endpoint. Bad shape is logged with the row id
+ *  and the first Zod issue so the offending record can be repaired. */
+export function parseStoredBody(raw: unknown, where: string): ProcedureBody {
+  const parsed = procedureBodySchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  const first = parsed.error.issues[0];
+  const shape =
+    raw === null
+      ? 'null'
+      : Array.isArray(raw)
+        ? `array(len=${raw.length})`
+        : typeof raw === 'object'
+          ? `object(keys=${Object.keys(raw as Record<string, unknown>).join(',')})`
+          : typeof raw;
+  logger.warn(
+    `procedure body invalid (${where}): ${first?.path?.join('.') ?? '?'} - ${first?.message ?? 'invalid'} -> ${shape}`,
+  );
+  return { blocks: [] };
+}
+
+// Drizzle's leftJoin selects return one row per procedure with the joined
+// subcategory (or null). publicProcedure takes that row shape directly.
+export function publicProcedure(
+  row: Readonly<typeof procedures.$inferSelect> & {
+    subcategory: typeof subcategories.$inferSelect | null;
+    stations?: { id: string; name: string }[] | undefined;
+  },
+  options: { includeBody?: boolean } = { includeBody: true },
+): PublicProcedure {
+  const p = row;
+  const result: PublicProcedure = {
+    id: p.id,
+    slug: p.slug,
+    titleEn: p.titleEn,
+    titleEs: p.titleEs,
+    purposeEn: p.purposeEn,
+    purposeEs: p.purposeEs,
+    subcategory: p.subcategory ? publicSubcategory(p.subcategory) : null,
+    stationIds: p.stationIds,
+    quizId: p.quizId,
+    procedureImage: p.procedureImage,
+    assignUsers: p.assignUsers,
+    isPromo: p.isPromo ?? false,
+    promoExpiresAt: p.promoExpiresAt ? p.promoExpiresAt.toISOString() : null,
+    promoStartsAt: p.promoStartsAt ? p.promoStartsAt.toISOString() : null,
+    promoAudience: (p.promoAudience as 'station' | 'everyone') ?? 'station',
+    status: p.status,
+    previousStatus: (p.previousStatus as ProcedureStatus) ?? null,
+    version: p.version ?? 1,
+    contentRevision: p.contentRevision ?? 1,
+    rootProcedureId: p.rootProcedureId ?? null,
+    showInListing: p.showInListing ?? true,
+    changeSummaryEn: p.changeSummaryEn ?? null,
+    changeSummaryEs: p.changeSummaryEs ?? null,
+    createdBy: p.createdBy,
+    createdAt: p.createdAt.toISOString(),
+    updatedAt: p.updatedAt.toISOString(),
+  };
+
+  if (options.includeBody) {
+    result.bodyEn = parseStoredBody(p.blocksEn, `${p.id}/blocksEn`);
+    result.bodyEs = parseStoredBody(p.blocksEs, `${p.id}/blocksEs`);
+    result.previousBodyEn = p.previousBlocksEn
+      ? parseStoredBody(p.previousBlocksEn, `${p.id}/previousBlocksEn`)
+      : null;
+    result.previousBodyEs = p.previousBlocksEs
+      ? parseStoredBody(p.previousBlocksEs, `${p.id}/previousBlocksEs`)
+      : null;
+  }
+
+  return result;
+}
+
+export async function resolveAssignedUsers(
+  userIds: string[] | null | undefined,
+): Promise<AssignedUserSummary[]> {
+  if (!userIds || userIds.length === 0) return [];
+  const rows = await db
+    .select({ id: employees.id, name: employees.name })
+    .from(employees)
+    .where(inArray(employees.id, userIds));
+  return rows;
+}
+
+// URL-safe slug from a human title. Lowercase, ASCII, hyphens.
+// Diacritics get stripped (so "Limpieza" -> "limpieza"); everything else
+// non-alphanumeric becomes a hyphen; repeated/edge hyphens collapse.
+export function slugify(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+// Append `-2`, `-3`, â€¦ on collision. Stops at 999 â€” past that we tack a
+// short uuid suffix so we never loop forever.
+export async function generateUniqueSlug(base: string): Promise<string> {
+  const seed = base.length > 0 ? base : 'untitled';
+  const [hit] = await db
+    .select({ slug: procedures.slug })
+    .from(procedures)
+    .where(eq(procedures.slug, seed))
+    .limit(1);
+  if (!hit) return seed;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${seed}-${i}`;
+    const [exists] = await db
+      .select({ slug: procedures.slug })
+      .from(procedures)
+      .where(eq(procedures.slug, candidate))
+      .limit(1);
+    if (!exists) return candidate;
+  }
+  return `${seed}-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+/** Validate a list of employee ids: every id must exist and point at an
+ *  employee-role row. Shared by the generic `assignUsers` list and the promo
+ *  employee list so both go through the same existence + role checks. */
+export async function assertValidAssignedEmployees(
+  ids: string[],
+): Promise<void> {
+  if (ids.length === 0) return;
+  const assigned = await db
+    .select({ id: employees.id, role: employees.role })
+    .from(employees)
+    .where(
+      sql`${employees.id} = ANY(ARRAY[${sql.join(
+        ids.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )}])`,
+    );
+
+  if (assigned.length !== ids.length) {
+    throw Object.assign(
+      new ApiError('One or more assigned users do not exist', 400),
+      {
+        errorCode: 'ASSIGNED_USER_NOT_FOUND',
+      },
+    );
+  }
+
+  const invalidRoles = assigned.filter((a) => a.role !== 'employee');
+  if (invalidRoles.length > 0) {
+    throw Object.assign(
+      new ApiError(
+        'Only users with the employee role can be assigned to procedures',
+        400,
+      ),
+      { errorCode: 'INVALID_ASSIGNED_USER_ROLE' },
+    );
+  }
+}
+
+/**
+ * Employees who can actually see a procedure, so a notification never lands
+ * on someone who cannot open it:
+ *  - a General/kitchen-wide procedure (no stations) â†’ every active employee;
+ *  - a station-scoped procedure â†’ active employees at those stations;
+ *  - plus anyone explicitly assigned to it.
+ * Deduped. Supervisors/managers receive it only when they meet one of the
+ * above (they see procedures through the same station/assignment rules).
+ */
+export async function resolveProcedureNotificationUserIds(
+  assignUsers: string[] | null | undefined,
+  stationIds: string[] | null | undefined,
+): Promise<string[]> {
+  const assigneeIds = assignUsers ?? [];
+  const stationIdsArr = stationIds ?? [];
+
+  // General procedure: visible kitchen-wide to every active employee.
+  if (stationIdsArr.length === 0) {
+    const rows = await db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(eq(employees.status, 'active'));
+    return rows.map((r) => r.userId).filter((id): id is string => Boolean(id));
+  }
+
+  const matches: SQL[] = [
+    sql`${employees.stationIds} && ARRAY[${sql.join(
+      stationIdsArr.map((sid) => sql`${sid}::uuid`),
+      sql`, `,
+    )}]`,
+  ];
+  if (assigneeIds.length > 0) {
+    matches.push(inArray(employees.id, assigneeIds));
+  }
+
+  const rows = await db
+    .select({ userId: employees.userId })
+    .from(employees)
+    .where(and(eq(employees.status, 'active'), or(...matches)!));
+
+  return Array.from(
+    new Set(
+      rows.map((r) => r.userId).filter((id): id is string => Boolean(id)),
+    ),
+  );
+}
+
+/**
+ * Everyone who should hear about a procedure publish/update:
+ *  - employees who can actually see the procedure (station / assignment rules);
+ *  - all super admins (audit copy);
+ *  - all active supervisors and managers (oversight copy).
+ * Deduped, and the acting user is never notified about their own action.
+ */
+export async function resolveProcedureNotificationRecipients(params: {
+  assignUsers: string[] | null | undefined;
+  stationIds: string[] | null | undefined;
+  actorUserId?: string | null | undefined;
+  includeAudience?: boolean;
+}): Promise<string[]> {
+  const {
+    assignUsers,
+    stationIds,
+    actorUserId,
+    includeAudience = true,
+  } = params;
+
+  const [audienceUserIds, adminUserIds, oversightRows] = await Promise.all([
+    includeAudience
+      ? resolveProcedureNotificationUserIds(assignUsers, stationIds)
+      : Promise.resolve([] as string[]),
+    notificationsService.getSuperAdminUserIds(actorUserId ?? undefined),
+    db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(
+        and(
+          inArray(employees.role, ['supervisor', 'manager']),
+          eq(employees.status, 'active'),
+        ),
+      ),
+  ]);
+
+  const oversightUserIds = oversightRows
+    .map((row) => row.userId)
+    .filter((id): id is string => Boolean(id) && id !== actorUserId);
+
+  return Array.from(
+    new Set([...audienceUserIds, ...adminUserIds, ...oversightUserIds]),
+  ).filter((id) => id !== actorUserId);
+}
+
+/**
+ * Announce an active promo dish to its target audience.
+ *
+ * Fires only when a procedure transitions into an active promo, so re-saving
+ * the promo config does not spam employees. Promos scheduled for a future
+ * start are picked up by the promo-start cron once their window opens.
+ */
+export function announcePromoIfActivated(params: {
+  procedureId: string;
+  titleEn: string;
+  slug: string;
+  status: ProcedureStatus | null | undefined;
+  isPromo: boolean | null | undefined;
+  promoStartsAt: Date | null | undefined;
+  promoExpiresAt: Date | null | undefined;
+  promoAudience: 'station' | 'everyone' | null | undefined;
+  assignUsers: string[] | null | undefined;
+  stationIds: string[] | null | undefined;
+  wasPromo: boolean;
+}): void {
+  if (params.status !== 'published') return;
+  const now = Date.now();
+  const start = params.promoStartsAt
+    ? new Date(params.promoStartsAt).getTime()
+    : null;
+  const end = params.promoExpiresAt
+    ? new Date(params.promoExpiresAt).getTime()
+    : null;
+  const isActive =
+    (start === null || start <= now) && (end === null || end > now);
+  if (!params.isPromo || params.wasPromo || !isActive) return;
+
+  notificationsService
+    .notifyPromoAudience({
+      procedureId: params.procedureId,
+      titleEn: params.titleEn,
+      slug: params.slug,
+      promoAudience: params.promoAudience,
+      assignUsers: params.assignUsers,
+      stationIds: params.stationIds,
+    })
+    .catch((err) => {
+      logger.error(
+        { err, procedureId: params.procedureId },
+        'Failed to send promo announcement',
+      );
+    });
+}
+
+export function assertRecipeIngredientsAlign(
+  blocks: Block[],
+  lang: 'en' | 'es',
+): void {
+  for (const block of blocks) {
+    if (block.kind !== 'ingredients') continue;
+    const recipe = block;
+    const hasIngredients = (recipe.ingredients?.length ?? 0) > 0;
+    const hasFactors = (recipe.factors?.length ?? 0) > 0;
+    if (hasIngredients !== hasFactors) {
+      throw Object.assign(
+        new ApiError(
+          `Block ingredients and factors must be set together (${lang}).`,
+          400,
+        ),
+        { errorCode: 'INVALID_INPUT' },
+      );
+    }
+    if (!hasIngredients || !recipe.factors || !recipe.ingredients) continue;
+    const expected = recipe.factors.length;
+    for (const ingredient of recipe.ingredients) {
+      if (ingredient.amounts.length !== expected) {
+        throw Object.assign(
+          new ApiError(
+            `Ingredient "${ingredient.name}" has ${ingredient.amounts.length} amounts but ${expected} factors are defined (${lang}).`,
+            400,
+          ),
+          { errorCode: 'INVALID_INPUT' },
+        );
+      }
+    }
+  }
+}
+
+export function extractBlocks(raw: unknown): unknown[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  if (
+    typeof raw === 'object' &&
+    'blocks' in raw &&
+    Array.isArray((raw as { blocks: unknown[] }).blocks)
+  ) {
+    return (raw as { blocks: unknown[] }).blocks;
+  }
+  return [];
+}
+
+export function assertCanPublish(procedure: {
+  titleEn?: string | null | undefined;
+  titleEs?: string | null | undefined;
+  purposeEn?: string | null | undefined;
+  purposeEs?: string | null | undefined;
+  subcategoryId?: string | null | undefined;
+  stationIds?: string[] | null | undefined;
+  blocksEn?: unknown;
+  blocksEs?: unknown;
+}): void {
+  if (!procedure.titleEn || procedure.titleEn.trim().length === 0) {
+    throw Object.assign(
+      new ApiError('English title is required to publish a procedure.', 400),
+      { errorCode: 'TITLE_EN_REQUIRED' },
+    );
+  }
+
+  if (!procedure.titleEs || procedure.titleEs.trim().length === 0) {
+    throw Object.assign(
+      new ApiError('Spanish title is required to publish a procedure.', 400),
+      { errorCode: 'TITLE_ES_REQUIRED' },
+    );
+  }
+
+  if (!procedure.purposeEn || procedure.purposeEn.trim().length === 0) {
+    throw Object.assign(
+      new ApiError('English purpose is required to publish a procedure.', 400),
+      { errorCode: 'PURPOSE_EN_REQUIRED' },
+    );
+  }
+
+  if (!procedure.purposeEs || procedure.purposeEs.trim().length === 0) {
+    throw Object.assign(
+      new ApiError('Spanish purpose is required to publish a procedure.', 400),
+      { errorCode: 'PURPOSE_ES_REQUIRED' },
+    );
+  }
+
+  if (!procedure.subcategoryId || procedure.subcategoryId.trim().length === 0) {
+    throw Object.assign(
+      new ApiError(
+        'Category/subcategory is required to publish a procedure.',
+        400,
+      ),
+      { errorCode: 'SUBCATEGORY_REQUIRED' },
+    );
+  }
+
+  if (!procedure.stationIds || procedure.stationIds.length === 0) {
+    throw Object.assign(
+      new ApiError(
+        'At least one station is required to publish a procedure.',
+        400,
+      ),
+      { errorCode: 'STATIONS_REQUIRED' },
+    );
+  }
+
+  const enBlocks = extractBlocks(procedure.blocksEn);
+  if (enBlocks.length === 0) {
+    throw Object.assign(
+      new ApiError(
+        'English procedure body must contain at least one component/block to publish.',
+        400,
+      ),
+      { errorCode: 'BODY_EN_BLOCKS_REQUIRED' },
+    );
+  }
+
+  const esBlocks = extractBlocks(procedure.blocksEs);
+  if (esBlocks.length === 0) {
+    throw Object.assign(
+      new ApiError(
+        'Spanish procedure body must contain at least one component/block to publish.',
+        400,
+      ),
+      { errorCode: 'BODY_ES_BLOCKS_REQUIRED' },
+    );
+  }
+}

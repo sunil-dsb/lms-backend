@@ -1,0 +1,472 @@
+import { eq, inArray, and, ne } from 'drizzle-orm';
+import { db } from '../../db/client.ts';
+import {
+  employees,
+  employeeSupervisors,
+  supervisorManagers,
+} from '../../db/index.ts';
+
+import type { EmployeeRole, EmployeeStatus } from '../../db/index.ts';
+
+import { logger } from '../../config/logger.ts';
+
+import * as notificationsService from '../v1/notifications.service.ts';
+
+export async function getEmployeeSupervisors(employeeId: string) {
+  const rows = await db
+    .select({
+      id: employees.id,
+      name: employees.name,
+      email: employees.email,
+      role: employees.role,
+    })
+    .from(employeeSupervisors)
+    .innerJoin(employees, eq(employees.id, employeeSupervisors.supervisorId))
+    .where(eq(employeeSupervisors.employeeId, employeeId));
+  return rows;
+}
+
+export async function getSupervisorManagers(supervisorId: string) {
+  const rows = await db
+    .select({
+      id: employees.id,
+      name: employees.name,
+      email: employees.email,
+      role: employees.role,
+    })
+    .from(supervisorManagers)
+    .innerJoin(employees, eq(employees.id, supervisorManagers.managerId))
+    .where(eq(supervisorManagers.supervisorId, supervisorId));
+  return rows;
+}
+
+export async function getSupervisorSubordinates(supervisorId: string) {
+  const rows = await db
+    .select({
+      id: employees.id,
+      name: employees.name,
+      email: employees.email,
+      employeeCode: employees.employeeCode,
+      locationId: employees.locationId,
+      role: employees.role,
+      status: employees.status,
+    })
+    .from(employeeSupervisors)
+    .innerJoin(employees, eq(employees.id, employeeSupervisors.employeeId))
+    .where(
+      and(
+        eq(employeeSupervisors.supervisorId, supervisorId),
+        ne(employeeSupervisors.employeeId, supervisorId),
+      ),
+    );
+  return rows.filter((r) => r.id !== supervisorId);
+}
+
+export async function getManagerSubordinates(managerId: string) {
+  // 1. Direct supervisors assigned to this manager (never include managerId)
+  const sups = await db
+    .select({
+      id: employees.id,
+      name: employees.name,
+      email: employees.email,
+      employeeCode: employees.employeeCode,
+      locationId: employees.locationId,
+      role: employees.role,
+      status: employees.status,
+    })
+    .from(supervisorManagers)
+    .innerJoin(employees, eq(employees.id, supervisorManagers.supervisorId))
+    .where(
+      and(
+        eq(supervisorManagers.managerId, managerId),
+        ne(supervisorManagers.supervisorId, managerId),
+      ),
+    );
+
+  const supervisorIds = sups.map((s) => s.id).filter((id) => id !== managerId);
+
+  let emps: Array<{
+    id: string;
+    name: string;
+    email: string;
+    employeeCode: string | null;
+    locationId: string;
+    role: EmployeeRole;
+    status: EmployeeStatus;
+  }> = [];
+
+  const targetSupervisorIds = Array.from(
+    new Set([...supervisorIds, managerId]),
+  );
+
+  if (targetSupervisorIds.length > 0) {
+    emps = await db
+      .select({
+        id: employees.id,
+        name: employees.name,
+        email: employees.email,
+        employeeCode: employees.employeeCode,
+        locationId: employees.locationId,
+        role: employees.role,
+        status: employees.status,
+      })
+      .from(employeeSupervisors)
+      .innerJoin(employees, eq(employees.id, employeeSupervisors.employeeId))
+      .where(
+        and(
+          inArray(employeeSupervisors.supervisorId, targetSupervisorIds),
+          ne(employeeSupervisors.employeeId, managerId),
+        ),
+      );
+  }
+
+  const map = new Map<string, (typeof sups)[0]>();
+  for (const s of sups) {
+    if (s.id !== managerId) map.set(s.id, s);
+  }
+  for (const e of emps) {
+    if (e.id !== managerId) map.set(e.id, e);
+  }
+
+  return Array.from(map.values()).filter((item) => item.id !== managerId);
+}
+
+/**
+ * Notify manager(s) and super admins when supervisors are newly attached to a
+ * manager's team ("Manage subordinates", or the employee create/edit forms).
+ *
+ * Fire-and-forget on purpose: hierarchy edits go through a transaction and a
+ * slow email must never block or roll them back. Only newly added links are
+ * passed in, so re-saving the same list does not spam anyone.
+ */
+export function notifySupervisorsAddedToManagers(
+  managerIds: string[],
+  supervisorIds: string[],
+  actorUserId?: string,
+): void {
+  const managerIdList = Array.from(new Set(managerIds.filter(Boolean)));
+  const supervisorIdList = Array.from(new Set(supervisorIds.filter(Boolean)));
+  if (managerIdList.length === 0 || supervisorIdList.length === 0) return;
+
+  void (async () => {
+    const [managerRows, supervisorRows, adminUserIds] = await Promise.all([
+      db
+        .select({
+          id: employees.id,
+          name: employees.name,
+          userId: employees.userId,
+        })
+        .from(employees)
+        .where(inArray(employees.id, managerIdList)),
+      db
+        .select({ id: employees.id, name: employees.name })
+        .from(employees)
+        .where(inArray(employees.id, supervisorIdList)),
+      notificationsService.getSuperAdminUserIds(),
+    ]);
+
+    if (managerRows.length === 0 || supervisorRows.length === 0) return;
+
+    const supervisorNames = supervisorRows.map((row) => row.name);
+    const managerNames = managerRows.map((row) => row.name);
+    const names = supervisorNames.join(', ');
+    const one = supervisorRows.length === 1;
+    const singleSupervisorId = supervisorRows[0]?.id;
+    const singleManagerId = managerRows[0]?.id;
+
+    // Each manager hears about their own new team member(s).
+    for (const manager of managerRows) {
+      if (!manager.userId || manager.userId === actorUserId) continue;
+      try {
+        await notificationsService.notify(manager.userId, 'employee_joined', {
+          title: one
+            ? `New supervisor in your team: ${names}`
+            : `${supervisorRows.length} new supervisors in your team`,
+          message: one
+            ? `${names} is now reporting to you as a supervisor.`
+            : `${names} are now reporting to you.`,
+          actionUrl:
+            one && singleSupervisorId
+              ? `/admin/employees/${singleSupervisorId}`
+              : '/admin/employees',
+          metadata: {
+            managerId: manager.id,
+            supervisorIds: supervisorIdList,
+            memberNames: supervisorNames,
+            leaderNames: [manager.name],
+            audience: 'leader',
+            relationship: 'supervisor_manager',
+          },
+        });
+      } catch (err) {
+        logger.error(
+          { err, managerId: manager.id },
+          'Failed to notify manager about new supervisor',
+        );
+      }
+    }
+
+    // Super admins get an audit-style copy. Unlike content notifications, the
+    // acting admin is included so there is a record of the hierarchy change.
+    const adminRecipients = adminUserIds.filter(
+      (id) => !managerRows.some((manager) => manager.userId === id),
+    );
+    if (adminRecipients.length > 0) {
+      await notificationsService.notifyMany(
+        adminRecipients,
+        'employee_joined',
+        {
+          title: one
+            ? `Supervisor assigned: ${names}`
+            : `${supervisorRows.length} supervisors assigned`,
+          message: one
+            ? `${names} is now under manager ${managerNames.join(', ')}.`
+            : `${names} are now under ${managerNames.join(', ')}.`,
+          actionUrl:
+            managerIdList.length === 1 && singleManagerId
+              ? `/admin/employees/${singleManagerId}`
+              : '/admin/employees',
+          metadata: {
+            managerIds: managerIdList,
+            supervisorIds: supervisorIdList,
+            memberNames: supervisorNames,
+            leaderNames: managerNames,
+            audience: 'admin',
+            relationship: 'supervisor_manager',
+          },
+        },
+      );
+    }
+  })().catch((err) => {
+    logger.error(
+      { err, managerIds: managerIdList },
+      'Failed to send manager team notifications',
+    );
+  });
+}
+
+/**
+ * Symmetric helper for the other side of the hierarchy: notify supervisor(s)
+ * and super admins when employees are newly attached to them.
+ */
+export function notifyEmployeesAddedToSupervisors(
+  supervisorIds: string[],
+  employeeIds: string[],
+  actorUserId?: string,
+): void {
+  const supervisorIdList = Array.from(new Set(supervisorIds.filter(Boolean)));
+  const employeeIdList = Array.from(new Set(employeeIds.filter(Boolean)));
+  if (supervisorIdList.length === 0 || employeeIdList.length === 0) return;
+
+  void (async () => {
+    const [supervisorRows, employeeRows, adminUserIds] = await Promise.all([
+      db
+        .select({
+          id: employees.id,
+          name: employees.name,
+          userId: employees.userId,
+        })
+        .from(employees)
+        .where(inArray(employees.id, supervisorIdList)),
+      db
+        .select({ id: employees.id, name: employees.name })
+        .from(employees)
+        .where(inArray(employees.id, employeeIdList)),
+      notificationsService.getSuperAdminUserIds(),
+    ]);
+
+    if (supervisorRows.length === 0 || employeeRows.length === 0) return;
+
+    const employeeNames = employeeRows.map((row) => row.name);
+    const supervisorNames = supervisorRows.map((row) => row.name);
+    const names = employeeNames.join(', ');
+    const one = employeeRows.length === 1;
+    const singleEmployeeId = employeeRows[0]?.id;
+    const singleSupervisorId = supervisorRows[0]?.id;
+
+    for (const supervisor of supervisorRows) {
+      if (!supervisor.userId || supervisor.userId === actorUserId) continue;
+      try {
+        await notificationsService.notify(
+          supervisor.userId,
+          'employee_joined',
+          {
+            title: one
+              ? `New team member: ${names}`
+              : `${employeeRows.length} new team members`,
+            message: one
+              ? `${names} is now reporting to you.`
+              : `${names} are now reporting to you.`,
+            actionUrl:
+              one && singleEmployeeId
+                ? `/admin/employees/${singleEmployeeId}`
+                : '/admin/employees',
+            metadata: {
+              supervisorId: supervisor.id,
+              employeeIds: employeeIdList,
+              memberNames: employeeNames,
+              leaderNames: [supervisor.name],
+              audience: 'leader',
+              relationship: 'employee_supervisor',
+            },
+          },
+        );
+      } catch (err) {
+        logger.error(
+          { err, supervisorId: supervisor.id },
+          'Failed to notify supervisor about new employee',
+        );
+      }
+    }
+
+    const adminRecipients = adminUserIds.filter(
+      (id) => !supervisorRows.some((supervisor) => supervisor.userId === id),
+    );
+    if (adminRecipients.length > 0) {
+      await notificationsService.notifyMany(
+        adminRecipients,
+        'employee_joined',
+        {
+          title: one
+            ? `Employee assigned: ${names}`
+            : `${employeeRows.length} employees assigned`,
+          message: one
+            ? `${names} is now under supervisor ${supervisorNames.join(', ')}.`
+            : `${names} are now under ${supervisorNames.join(', ')}.`,
+          actionUrl:
+            supervisorIdList.length === 1 && singleSupervisorId
+              ? `/admin/employees/${singleSupervisorId}`
+              : '/admin/employees',
+          metadata: {
+            supervisorIds: supervisorIdList,
+            employeeIds: employeeIdList,
+            memberNames: employeeNames,
+            leaderNames: supervisorNames,
+            audience: 'admin',
+            relationship: 'employee_supervisor',
+          },
+        },
+      );
+    }
+  })().catch((err) => {
+    logger.error(
+      { err, supervisorIds: supervisorIdList },
+      'Failed to send supervisor team notifications',
+    );
+  });
+}
+
+export async function setSupervisorSubordinates(
+  supervisorId: string,
+  employeeIds: string[],
+  actorUserId?: string,
+) {
+  let addedEmployeeIds: string[] = [];
+
+  await db.transaction(async (tx) => {
+    // Capture the current links so we only notify for newly added employees.
+    const previous = await tx
+      .select({ employeeId: employeeSupervisors.employeeId })
+      .from(employeeSupervisors)
+      .where(eq(employeeSupervisors.supervisorId, supervisorId));
+    const previousSet = new Set(previous.map((row) => row.employeeId));
+
+    // 1. Remove existing employee-supervisor links for this supervisor
+    await tx
+      .delete(employeeSupervisors)
+      .where(eq(employeeSupervisors.supervisorId, supervisorId));
+
+    // 2. If new employees provided, insert them
+    const uniqueEmployeeIds = Array.from(new Set(employeeIds)).filter(
+      (id) => id !== supervisorId,
+    );
+    if (uniqueEmployeeIds.length > 0) {
+      await tx.insert(employeeSupervisors).values(
+        uniqueEmployeeIds.map((employeeId) => ({
+          supervisorId,
+          employeeId,
+        })),
+      );
+    }
+
+    addedEmployeeIds = uniqueEmployeeIds.filter(
+      (employeeId) => !previousSet.has(employeeId),
+    );
+  });
+
+  if (addedEmployeeIds.length > 0) {
+    notifyEmployeesAddedToSupervisors(
+      [supervisorId],
+      addedEmployeeIds,
+      actorUserId,
+    );
+  }
+
+  // Read after commit so the response reflects the new hierarchy.
+  return getSupervisorSubordinates(supervisorId);
+}
+
+export async function setManagerSupervisors(
+  managerId: string,
+  supervisorIds: string[],
+  actorUserId?: string,
+) {
+  let addedSupervisorIds: string[] = [];
+
+  const rows = await db.transaction(async (tx) => {
+    // Capture the current links so we only notify for newly added supervisors.
+    const previous = await tx
+      .select({ supervisorId: supervisorManagers.supervisorId })
+      .from(supervisorManagers)
+      .where(eq(supervisorManagers.managerId, managerId));
+    const previousSet = new Set(previous.map((row) => row.supervisorId));
+
+    // 1. Remove existing supervisor-manager links for this manager
+    await tx
+      .delete(supervisorManagers)
+      .where(eq(supervisorManagers.managerId, managerId));
+
+    // 2. If new supervisors provided, insert them
+    const uniqueSupervisorIds = Array.from(new Set(supervisorIds)).filter(
+      (id) => id !== managerId,
+    );
+    if (uniqueSupervisorIds.length > 0) {
+      await tx.insert(supervisorManagers).values(
+        uniqueSupervisorIds.map((supervisorId) => ({
+          managerId,
+          supervisorId,
+        })),
+      );
+    }
+
+    addedSupervisorIds = uniqueSupervisorIds.filter(
+      (supervisorId) => !previousSet.has(supervisorId),
+    );
+
+    // Return the updated list of supervisors reporting to this manager
+    const updatedRows = await tx
+      .select({
+        id: employees.id,
+        name: employees.name,
+        email: employees.email,
+        employeeCode: employees.employeeCode,
+        locationId: employees.locationId,
+        role: employees.role,
+        status: employees.status,
+      })
+      .from(supervisorManagers)
+      .innerJoin(employees, eq(employees.id, supervisorManagers.supervisorId))
+      .where(eq(supervisorManagers.managerId, managerId));
+    return updatedRows;
+  });
+
+  if (addedSupervisorIds.length > 0) {
+    notifySupervisorsAddedToManagers(
+      [managerId],
+      addedSupervisorIds,
+      actorUserId,
+    );
+  }
+
+  return rows;
+}
