@@ -1,0 +1,1 @@
+ALTER TABLE "employees" ADD COLUMN "supervisor_portal_unlocked" boolean DEFAULT false NOT NULL;

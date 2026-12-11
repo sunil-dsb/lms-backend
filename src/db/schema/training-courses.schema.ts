@@ -118,6 +118,11 @@ export const assignCourseInputSchema = z.object({
   locationIds: z.array(z.string().uuid()).optional(),
   jobIds: z.array(z.string().uuid()).optional(),
   isRequired: z.boolean().default(false),
+  alsoAssignFutureHires: z.boolean().optional().default(false),
+  futureScope: z
+    .enum(['everyone', 'supervisors_only', 'role_station'])
+    .optional(),
+  supervisorId: z.string().uuid().optional(),
   dueDays: z.number().int().min(1).optional(),
   dueDate: z
     .string()

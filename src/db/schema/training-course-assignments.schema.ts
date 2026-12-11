@@ -60,3 +60,37 @@ export const trainingCourseAssignments = pgTable(
 
 export type TrainingCourseAssignment =
   typeof trainingCourseAssignments.$inferSelect;
+
+/**
+ * Future-hire auto-assignment rules saved when "Also assign to future hires"
+ * is checked in the Assign Modal.
+ */
+export const trainingCourseAssignmentRules = pgTable(
+  'training_course_assignment_rules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    courseId: uuid('course_id')
+      .notNull()
+      .references(() => trainingCourses.id, { onDelete: 'cascade' }),
+    /** 'everyone' | 'supervisors_only' | 'role_station' */
+    scope: text('scope').notNull().default('everyone'),
+    locationId: uuid('location_id'),
+    supervisorId: uuid('supervisor_id'),
+    jobIds: uuid('job_ids').array().notNull().default([]),
+    stationIds: uuid('station_ids').array().notNull().default([]),
+    isRequired: boolean('is_required').notNull().default(false),
+    daysToComplete: integer('days_to_complete').notNull().default(7),
+    createdBy: text('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('tcar_course_id_idx').on(table.courseId),
+    index('tcar_location_id_idx').on(table.locationId),
+    index('tcar_supervisor_id_idx').on(table.supervisorId),
+  ],
+);
+
+export type TrainingCourseAssignmentRule =
+  typeof trainingCourseAssignmentRules.$inferSelect;
