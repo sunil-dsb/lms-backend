@@ -7,6 +7,7 @@ import { db } from '../../db/client.ts';
 import { employees } from '../../db/index.ts';
 import { eq } from 'drizzle-orm';
 import { listEmployeeTraining } from '../../services/courses/course-assignments.service.ts';
+import { getSupervisorSubordinates } from '../../services/employee/employee.service.ts';
 
 // ---------- GET /api/admin/employees/:id/training --------------------------
 // Every training course assigned to this employee, with its current state.
@@ -31,6 +32,25 @@ export const getEmployeeTraining = catchAsync(
       throw new ApiError('Employee not found', 404, true, '', {
         code: 'EMPLOYEE_NOT_FOUND',
       });
+    }
+
+    if (
+      !req.isSuperAdmin &&
+      req.employee?.role === 'supervisor' &&
+      param.data.id !== req.employee.id
+    ) {
+      const subordinates = await getSupervisorSubordinates(req.employee.id);
+      if (
+        !subordinates.some((subordinate) => subordinate.id === param.data.id)
+      ) {
+        throw new ApiError(
+          'You do not have permission to view this employee',
+          403,
+          true,
+          '',
+          { code: 'FORBIDDEN' },
+        );
+      }
     }
 
     const rows = await listEmployeeTraining(param.data.id);

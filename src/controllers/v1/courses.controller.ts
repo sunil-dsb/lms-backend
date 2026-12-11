@@ -37,6 +37,38 @@ async function getScopedEmployeeIds(
   return undefined;
 }
 
+async function getSupervisorAllowedEmployeeIds(
+  req: Request,
+): Promise<string[] | undefined> {
+  if (req.employee?.role !== 'supervisor') return undefined;
+  const subordinates = await getSupervisorSubordinates(req.employee.id);
+  return subordinates.map((employee) => employee.id);
+}
+
+/**
+ * A supervisor can only assign / unassign / retime a course once they have
+ * completed it themselves. Managers and admins are not subject to this check.
+ */
+async function assertSupervisorCompletedCourse(
+  req: Request,
+  courseId: string,
+): Promise<void> {
+  if (req.employee?.role !== 'supervisor') return;
+  const completed = await courseAssignmentsService.hasCompletedCourse(
+    courseId,
+    req.employee.id,
+  );
+  if (!completed) {
+    throw new ApiError(
+      'Complete this course before assigning it to your team.',
+      403,
+      true,
+      '',
+      { code: 'COURSE_NOT_COMPLETED' },
+    );
+  }
+}
+
 function requireEmployeeId(req: Request): string {
   if (!req.employee?.id) {
     throw new ApiError('Employee account is required', 403, true, '', {
@@ -84,18 +116,22 @@ export const listCourses = catchAsync(
     }
 
     const isManagementRole =
-      req.isSuperAdmin ||
-      req.employee?.role === 'manager' ||
-      req.employee?.role === 'supervisor';
+      req.isSuperAdmin || req.employee?.role === 'manager';
 
-    const employeeCourseIds =
-      !isManagementRole && req.employee
-        ? (
-            await courseAssignmentsService.listAvailableEmployeeTraining(
-              req.employee.id,
-            )
-          ).assignments.map((assignment) => assignment.courseId)
-        : undefined;
+    // Supervisors only see courses they have completed. While locked they see
+    // none at all — My Training remains available for their own assignments.
+    let employeeCourseIds: string[] | undefined;
+    if (req.employee?.role === 'supervisor') {
+      employeeCourseIds = req.employee.supervisorPortalUnlocked
+        ? await courseAssignmentsService.listCompletedCourseIds(req.employee.id)
+        : [];
+    } else if (!isManagementRole && req.employee) {
+      employeeCourseIds = (
+        await courseAssignmentsService.listAvailableEmployeeTraining(
+          req.employee.id,
+        )
+      ).assignments.map((assignment) => assignment.courseId);
+    }
 
     const result = await coursesService.listCourses({
       search,
@@ -185,10 +221,13 @@ export const getCourse = catchAsync(
     }
 
     const course = await coursesService.getCourseById(idValidation.data);
-    if (req.employee?.role === 'supervisor' && course.status !== 'published') {
-      throw new ApiError('Course not found', 404, true, '', {
-        code: 'NOT_FOUND',
-      });
+    if (req.employee?.role === 'supervisor') {
+      if (course.status !== 'published') {
+        throw new ApiError('Course not found', 404, true, '', {
+          code: 'NOT_FOUND',
+        });
+      }
+      await assertSupervisorCompletedCourse(req, idValidation.data);
     }
     const isManagementRole =
       req.isSuperAdmin ||
@@ -219,6 +258,7 @@ export const getCourseVersions = catchAsync(
       });
     }
 
+    await assertSupervisorCompletedCourse(req, idValidation.data);
     const versions = await coursesService.getCourseVersions(idValidation.data);
     res.status(200).json(
       ApiResponse.success('Course versions retrieved successfully', {
@@ -359,10 +399,14 @@ export const checkAssignmentReadiness = catchAsync(
       ? req.body.employeeIds
       : [];
 
+    await assertSupervisorCompletedCourse(req, idValidation.data);
+    const allowedEmployeeIds = await getSupervisorAllowedEmployeeIds(req);
+
     const result =
       await courseAssignmentsService.checkCourseAssignmentReadiness(
         idValidation.data,
         employeeIds,
+        allowedEmployeeIds,
       );
 
     res
@@ -399,6 +443,9 @@ export const assignCourse = catchAsync(
       dueDays: req.body?.dueDays,
       mode: req.body?.mode || 'add',
       isRequired: req.body?.isRequired,
+      alsoAssignFutureHires: req.body?.alsoAssignFutureHires,
+      futureScope: req.body?.futureScope,
+      supervisorId: req.body?.supervisorId,
     };
 
     const parsed = assignCourseInputSchema.safeParse(body);
@@ -406,9 +453,12 @@ export const assignCourse = catchAsync(
       throw parsed.error;
     }
 
+    await assertSupervisorCompletedCourse(req, idValidation.data);
+    const allowedEmployeeIds = await getSupervisorAllowedEmployeeIds(req);
+
     const result = await courseAssignmentsService.assignCourse(
       idValidation.data,
-      parsed.data,
+      { ...parsed.data, allowedEmployeeIds },
       { userId: req.userId, name: req.user?.name },
     );
 
@@ -442,9 +492,12 @@ export const unassignCourse = catchAsync(
       throw parsed.error;
     }
 
+    await assertSupervisorCompletedCourse(req, idValidation.data);
+    const allowedEmployeeIds = await getSupervisorAllowedEmployeeIds(req);
+
     const result = await courseAssignmentsService.unassignCourse(
       idValidation.data,
-      parsed.data,
+      { ...parsed.data, allowedEmployeeIds },
       { userId: req.userId, name: req.user?.name },
     );
 
@@ -474,9 +527,12 @@ export const updateCourseAssignments = catchAsync(
       throw parsed.error;
     }
 
+    await assertSupervisorCompletedCourse(req, idValidation.data);
+    const allowedEmployeeIds = await getSupervisorAllowedEmployeeIds(req);
+
     const result = await courseAssignmentsService.updateAssignmentDueDates(
       idValidation.data,
-      parsed.data,
+      { ...parsed.data, allowedEmployeeIds },
       { userId: req.userId, name: req.user?.name },
     );
 
@@ -552,8 +608,12 @@ export const getCourseAssignments = catchAsync(
       });
     }
 
+    await assertSupervisorCompletedCourse(req, idValidation.data);
+    const allowedEmployeeIds = await getSupervisorAllowedEmployeeIds(req);
+
     const assignments = await courseAssignmentsService.listCourseAssignments(
       idValidation.data,
+      allowedEmployeeIds,
     );
     res
       .status(200)

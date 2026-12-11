@@ -1,7 +1,7 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import * as notificationsService from '../v1/notifications.service.ts';
 import { logger } from '../../config/logger.ts';
-import { and, asc, eq, gt, inArray } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
@@ -243,7 +243,7 @@ export async function completeCurrentChapter(
                   .where(eq(employees.id, employeeId));
                 await notificationsService.notify(
                   userId,
-                  'supervisor_unlocked',
+                  'employee_activated',
                   {
                     title: 'Congratulations! Training complete',
                     message:
