@@ -12,7 +12,7 @@ import { logger } from '../../config/logger.ts';
 
 import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
 import * as notificationsService from '../v1/notifications.service.ts';
-import { tryUnlockSupervisorPortal } from './course-progress.service.ts';
+import { evaluateSupervisorPortalAccess } from './supervisor-portal.service.ts';
 
 export async function unassignCourse(
   courseId: string,
@@ -122,7 +122,16 @@ export async function unassignCourse(
 
   if (employeeIds.length > 0) {
     await Promise.all(
-      employeeIds.map((empId) => tryUnlockSupervisorPortal(empId)),
+      employeeIds.map(async (empId) => {
+        try {
+          await evaluateSupervisorPortalAccess(empId);
+        } catch (err) {
+          logger.error(
+            { err, employeeId: empId },
+            'Failed to evaluate supervisor portal access after unassign',
+          );
+        }
+      }),
     );
     db.select({ userId: employees.userId })
       .from(employees)

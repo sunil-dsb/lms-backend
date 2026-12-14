@@ -11,6 +11,7 @@ import {
 import { logger } from '../../config/logger.ts';
 import * as notificationsService from '../v1/notifications.service.ts';
 import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
+import { evaluateSupervisorPortalAccess } from './supervisor-portal.service.ts';
 
 export async function archiveCourse(
   id: string,
@@ -55,20 +56,41 @@ export async function archiveCourse(
 
   // Tell current assignees the course is no longer available. Only when the
   // status actually changes — re-archiving an archived course is a no-op.
+  // Archiving can also remove the last *pending published* course, so the
+  // supervisor gate must be re-evaluated for every assignee through the same
+  // canonical completion path used by course completion and unassign.
   if (existing.status !== 'archived') {
-    db.select({ userId: employees.userId })
+    const assigneeRows = await db
+      .select({
+        employeeId: trainingCourseAssignments.employeeId,
+        userId: employees.userId,
+      })
       .from(trainingCourseAssignments)
       .innerJoin(
         employees,
         eq(trainingCourseAssignments.employeeId, employees.id),
       )
-      .where(eq(trainingCourseAssignments.courseId, id))
-      .then((rows) => {
-        const userIds = rows
-          .map((r) => r.userId)
-          .filter((uid): uid is string => Boolean(uid));
-        if (userIds.length === 0) return;
-        return notificationsService.notifyMany(
+      .where(eq(trainingCourseAssignments.courseId, id));
+
+    await Promise.all(
+      assigneeRows.map(async (row) => {
+        try {
+          await evaluateSupervisorPortalAccess(row.employeeId);
+        } catch (err) {
+          logger.error(
+            { err, courseId: id, employeeId: row.employeeId },
+            'Failed to evaluate supervisor portal access after course archive',
+          );
+        }
+      }),
+    );
+
+    const userIds = assigneeRows
+      .map((r) => r.userId)
+      .filter((uid): uid is string => Boolean(uid));
+    if (userIds.length > 0) {
+      void notificationsService
+        .notifyMany(
           userIds,
           'course_archived',
           {
@@ -82,14 +104,14 @@ export async function archiveCourse(
             },
           },
           { skipEmail: true },
-        );
-      })
-      .catch((err) => {
-        logger.error(
-          { err, courseId: id },
-          'Failed to send course archived notifications',
-        );
-      });
+        )
+        .catch((err) => {
+          logger.error(
+            { err, courseId: id },
+            'Failed to send course archived notifications',
+          );
+        });
+    }
   }
 
   return course;
@@ -144,6 +166,13 @@ export async function deleteCourse(
     .where(eq(trainingCourses.id, id))
     .limit(1);
 
+  // Deleting a pending course removes work the supervisor can no longer do,
+  // so re-evaluate the gate after the cascade delete.
+  const assigneeRows = await db
+    .select({ employeeId: trainingCourseAssignments.employeeId })
+    .from(trainingCourseAssignments)
+    .where(eq(trainingCourseAssignments.courseId, id));
+
   const result = await db
     .delete(trainingCourses)
     .where(eq(trainingCourses.id, id))
@@ -164,6 +193,19 @@ export async function deleteCourse(
     action: 'delete',
     changes: { title: { from: existing?.titleEn ?? null, to: null } },
   });
+
+  await Promise.all(
+    assigneeRows.map(async (row) => {
+      try {
+        await evaluateSupervisorPortalAccess(row.employeeId);
+      } catch (err) {
+        logger.error(
+          { err, courseId: id, employeeId: row.employeeId },
+          'Failed to evaluate supervisor portal access after course delete',
+        );
+      }
+    }),
+  );
 }
 
 /** The chapter snapshot updateCourse takes before it deletes the old set. */

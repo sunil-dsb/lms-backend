@@ -19,6 +19,7 @@ import type {
 import { logger } from '../../config/logger.ts';
 
 import { syncEmployeeCourses } from '../courses/course-assignments.employee-progress.service.ts';
+import { evaluateSupervisorPortalAccess } from '../courses/supervisor-portal.service.ts';
 import * as notificationsService from '../v1/notifications.service.ts';
 import { normalizeName } from './employee-invites.service.ts';
 import {
@@ -544,6 +545,20 @@ export async function updateEmployeeTransaction(
           'Failed to send employee_updated notification',
         );
       });
+  }
+
+  // Promotions use the same completion evaluator. A promoted employee with no
+  // completed training (including zero assignments) stays locked; one who has
+  // already completed all published training unlocks immediately.
+  if (previousRole !== newRole && newRole === 'supervisor') {
+    try {
+      await evaluateSupervisorPortalAccess(id);
+    } catch (err) {
+      logger.error(
+        { err, employeeId: id },
+        'Failed to evaluate supervisor portal access after role change',
+      );
+    }
   }
 
   return result;
