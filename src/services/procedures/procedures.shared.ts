@@ -281,7 +281,7 @@ export async function resolveProcedureNotificationUserIds(
  * Everyone who should hear about a procedure publish/update:
  *  - employees who can actually see the procedure (station / assignment rules);
  *  - all super admins (audit copy);
- *  - all active supervisors and managers (oversight copy).
+ *  - supervisors/managers who have access to this procedure (oversight copy).
  * Deduped, and the acting user is never notified about their own action.
  */
 export async function resolveProcedureNotificationRecipients(params: {
@@ -289,6 +289,7 @@ export async function resolveProcedureNotificationRecipients(params: {
   stationIds: string[] | null | undefined;
   actorUserId?: string | null | undefined;
   includeAudience?: boolean;
+  procedureId?: string;
 }): Promise<string[]> {
   const {
     assignUsers,
@@ -297,29 +298,140 @@ export async function resolveProcedureNotificationRecipients(params: {
     includeAudience = true,
   } = params;
 
-  const [audienceUserIds, adminUserIds, oversightRows] = await Promise.all([
+  const [audienceUserIds, adminUserIds, oversightUserIds] = await Promise.all([
     includeAudience
       ? resolveProcedureNotificationUserIds(assignUsers, stationIds)
       : Promise.resolve([] as string[]),
     notificationsService.getSuperAdminUserIds(actorUserId ?? undefined),
-    db
+    // Oversight: only supervisors/managers who have access to this procedure
+    // (same visibility rules as audience: station match, explicit assign, or completed courses)
+    resolveSupervisorOversightUserIds(
+      assignUsers,
+      stationIds,
+      actorUserId,
+      params.procedureId,
+    ),
+  ]);
+
+  return Array.from(
+    new Set([...audienceUserIds, ...adminUserIds, ...oversightUserIds]),
+  ).filter((id) => id !== actorUserId);
+}
+
+/**
+ * Get supervisor/manager user IDs who have oversight access to a procedure.
+ * They get notified if they have access via:
+ *  - Explicit assignment (assignUsers)
+ *  - Station match (stationIds)
+ *  - Completed courses linking to this procedure
+ *  - Being a super_admin (already handled separately via adminUserIds)
+ */
+async function resolveSupervisorOversightUserIds(
+  assignUsers: string[] | null | undefined,
+  stationIds: string[] | null | undefined,
+  actorUserId?: string | null | undefined,
+  procedureId?: string,
+): Promise<string[]> {
+  const assigneeIds = assignUsers ?? [];
+  const stationIdsArr = stationIds ?? [];
+
+  // Supervisors/managers who are explicitly assigned
+  const assignedSupervisorConditions: SQL[] = [
+    inArray(employees.role, ['supervisor', 'manager']),
+    eq(employees.status, 'active'),
+  ];
+  if (assigneeIds.length > 0) {
+    assignedSupervisorConditions.push(inArray(employees.id, assigneeIds));
+  }
+
+  // Supervisors/managers with station match
+  const stationSupervisorConditions: SQL[] = [
+    inArray(employees.role, ['supervisor', 'manager']),
+    eq(employees.status, 'active'),
+  ];
+  if (stationIdsArr.length > 0) {
+    stationSupervisorConditions.push(
+      sql`${employees.stationIds} && ARRAY[${sql.join(
+        stationIdsArr.map((sid) => sql`${sid}::uuid`),
+        sql`, `,
+      )}]`,
+    );
+  }
+
+  // This is getting complex. Let's use the same logic as resolveProcedureNotificationUserIds
+  // but filter for supervisor/manager roles
+  const supervisorIds = new Set<string>();
+
+  // 1. Explicitly assigned supervisors/managers
+  if (assigneeIds.length > 0) {
+    const assignedSupRows = await db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(
+        and(
+          inArray(employees.id, assigneeIds),
+          inArray(employees.role, ['supervisor', 'manager']),
+          eq(employees.status, 'active'),
+        ),
+      );
+    assignedSupRows.forEach((r) => r.userId && supervisorIds.add(r.userId));
+  }
+
+  // 2. Station-matched supervisors/managers
+  if (stationIdsArr.length > 0) {
+    const stationSupRows = await db
       .select({ userId: employees.userId })
       .from(employees)
       .where(
         and(
           inArray(employees.role, ['supervisor', 'manager']),
           eq(employees.status, 'active'),
+          sql`${employees.stationIds} && ARRAY[${sql.join(
+            stationIdsArr.map((sid) => sql`${sid}::uuid`),
+            sql`, `,
+          )}]`,
         ),
-      ),
-  ]);
+      );
+    stationSupRows.forEach((r) => r.userId && supervisorIds.add(r.userId));
+  }
 
-  const oversightUserIds = oversightRows
-    .map((row) => row.userId)
-    .filter((id): id is string => Boolean(id) && id !== actorUserId);
+  // 3. Completed course supervisors/managers
+  // Find supervisors/managers who have completed a course that links to this procedure
+  // (direct procedureId match, rootProcedureId match, or linked_procedures block)
+  if (procedureId) {
+    const courseMatchRows = await db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(
+        and(
+          inArray(employees.role, ['supervisor', 'manager']),
+          eq(employees.status, 'active'),
+          sql`EXISTS (
+            SELECT 1 FROM training_chapters tc
+            JOIN training_course_assignments tca ON tca.course_id = tc.course_id
+            WHERE tca.employee_id = ${employees.id}::uuid
+              AND tca.course_completed_at IS NOT NULL
+              AND (
+                tc.procedure_id = ${procedureId}::uuid
+                OR tc.procedure_id = (
+                  SELECT root_procedure_id FROM procedures WHERE id = ${procedureId}::uuid
+                )
+                OR EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(tc.blocks) AS blk
+                  WHERE blk->>'kind' = 'linked_procedures'
+                    AND blk->'procedureIds' @> jsonb_build_array(${procedureId}::text)
+                )
+              )
+          )`,
+        ),
+      );
+    courseMatchRows.forEach((r) => r.userId && supervisorIds.add(r.userId));
+  }
 
-  return Array.from(
-    new Set([...audienceUserIds, ...adminUserIds, ...oversightUserIds]),
-  ).filter((id) => id !== actorUserId);
+  // Remove actor
+  if (actorUserId) supervisorIds.delete(actorUserId);
+
+  return Array.from(supervisorIds);
 }
 
 /**

@@ -121,6 +121,7 @@ export async function listProcedures(
                 )
             )
           )
+          AND (${procedures.rootProcedureId} IS NULL OR ${procedures.id} = ${procedures.rootProcedureId})
       )`;
       completedCourseMatchForListing = completedCourseProcedureMatch;
       const visibilityMatches: SQL[] = [

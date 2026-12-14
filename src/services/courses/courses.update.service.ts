@@ -1,5 +1,14 @@
 import ApiError from '../../shared/utils/ApiError.ts';
-import { and, asc, eq, count, isNull, isNotNull, inArray } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  count,
+  isNull,
+  isNotNull,
+  inArray,
+  or,
+} from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
 import {
@@ -9,6 +18,7 @@ import {
   trainingCourseRevisionHistory,
   trainingChapters,
   quiz,
+  employeeSupervisors,
   type AuditChanges,
   type UpdateCourseInput,
 } from '../../db/index.ts';
@@ -387,64 +397,85 @@ export async function updateCourse(
   // Courses have no draft state (always 'published' or 'archived'), so any
   // content edit to a live course is visible to learners immediately.
   if (transactionResult.notifyContentUpdate) {
-    Promise.all([
-      db
-        .select({ userId: employees.userId })
-        .from(trainingCourseAssignments)
-        .innerJoin(
-          employees,
-          eq(trainingCourseAssignments.employeeId, employees.id),
-        )
-        .where(eq(trainingCourseAssignments.courseId, id)),
-      db
-        .select({ userId: employees.userId })
-        .from(employees)
-        .where(
-          and(
-            inArray(employees.role, ['supervisor', 'manager']),
-            eq(employees.status, 'active'),
+    // Get assignees
+    const assigneeRows = await db
+      .select({ userId: employees.userId })
+      .from(trainingCourseAssignments)
+      .innerJoin(
+        employees,
+        eq(trainingCourseAssignments.employeeId, employees.id),
+      )
+      .where(eq(trainingCourseAssignments.courseId, id));
+
+    // Get supervisors/managers who have this course assigned to them or their team
+    const supervisorRows = await db
+      .select({ userId: employees.userId })
+      .from(employees)
+      .where(
+        and(
+          inArray(employees.role, ['supervisor', 'manager']),
+          eq(employees.status, 'active'),
+          or(
+            // Supervisor/manager directly assigned to this course
+            inArray(
+              employees.id,
+              db
+                .select({ employeeId: trainingCourseAssignments.employeeId })
+                .from(trainingCourseAssignments)
+                .where(eq(trainingCourseAssignments.courseId, id)),
+            ),
+            // Supervisor has direct reports assigned to this course
+            inArray(
+              employees.id,
+              db
+                .select({ supervisorId: employeeSupervisors.supervisorId })
+                .from(employeeSupervisors)
+                .innerJoin(
+                  trainingCourseAssignments,
+                  eq(
+                    employeeSupervisors.employeeId,
+                    trainingCourseAssignments.employeeId,
+                  ),
+                )
+                .where(eq(trainingCourseAssignments.courseId, id)),
+            ),
           ),
         ),
-      notificationsService.getSuperAdminUserIds(),
-    ])
-      .then(([assigneeRows, oversightRows, adminUserIds]) => {
-        const userIds = Array.from(
-          new Set([
-            ...assigneeRows
-              .map((r) => r.userId)
-              .filter((uid): uid is string => Boolean(uid)),
-            ...oversightRows
-              .map((r) => r.userId)
-              .filter((uid): uid is string => Boolean(uid)),
-            ...adminUserIds,
-          ]),
-        );
-        if (userIds.length === 0) return;
-        return notificationsService.notifyMany(
-          userIds,
-          'course_updated',
-          {
-            title: `Course updated: ${savedCourse.titleEn}`,
-            message: `"${savedCourse.titleEn}" has been updated. Please review the changes.`,
-            actionUrl: `/courses/${id}`,
-            metadata: {
-              courseId: id,
-              courseTitle: savedCourse.titleEn,
-              changeType: 'content',
-              contentRevision: savedCourse.contentRevision,
-            },
+      );
+
+    const adminUserIds = await notificationsService.getSuperAdminUserIds();
+
+    const userIds = Array.from(
+      new Set([
+        ...assigneeRows
+          .map((r) => r.userId)
+          .filter((uid): uid is string => Boolean(uid)),
+        ...supervisorRows
+          .map((r) => r.userId)
+          .filter((uid): uid is string => Boolean(uid)),
+        ...adminUserIds,
+      ]),
+    );
+    if (userIds.length > 0) {
+      await notificationsService.notifyMany(
+        userIds,
+        'course_updated',
+        {
+          title: `Course updated: ${savedCourse.titleEn}`,
+          message: `"${savedCourse.titleEn}" has been updated. Please review the changes.`,
+          actionUrl: `/courses/${id}`,
+          metadata: {
+            courseId: id,
+            courseTitle: savedCourse.titleEn,
+            changeType: 'content',
+            contentRevision: savedCourse.contentRevision,
           },
-          {
-            idempotencyKey: `course_content_update:${id}:${savedCourse.contentRevision}`,
-          },
-        );
-      })
-      .catch((err) => {
-        logger.error(
-          { err, courseId: id },
-          'Failed to send course content update notifications',
-        );
-      });
+        },
+        {
+          idempotencyKey: `course_content_update:${id}:${savedCourse.contentRevision}`,
+        },
+      );
+    }
   }
 
   return savedCourse;

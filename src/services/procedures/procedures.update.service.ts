@@ -397,6 +397,7 @@ export async function updateProcedure(
       assignUsers: row.proc.assignUsers,
       stationIds: row.proc.stationIds,
       actorUserId: actor?.userId,
+      procedureId: id,
     })
       .then((userIds) => {
         if (userIds.length === 0) return;
