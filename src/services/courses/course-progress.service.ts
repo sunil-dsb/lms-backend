@@ -1,7 +1,7 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import * as notificationsService from '../v1/notifications.service.ts';
 import { logger } from '../../config/logger.ts';
-import { and, asc, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
@@ -243,7 +243,7 @@ export async function completeCurrentChapter(
                   .where(eq(employees.id, employeeId));
                 await notificationsService.notify(
                   userId,
-                  'employee_activated',
+                  'supervisor_unlocked',
                   {
                     title: 'Congratulations! Training complete',
                     message:
@@ -264,6 +264,86 @@ export async function completeCurrentChapter(
   }
 
   return result;
+}
+
+/**
+ * Unlocks a supervisor's portal if they have >= 1 completed published course
+ * and 0 remaining pending published courses.
+ */
+export async function tryUnlockSupervisorPortal(
+  employeeId: string,
+): Promise<boolean> {
+  const [supRow] = await db
+    .select({
+      userId: employees.userId,
+      role: employees.role,
+      supervisorPortalUnlocked: employees.supervisorPortalUnlocked,
+    })
+    .from(employees)
+    .where(eq(employees.id, employeeId))
+    .limit(1);
+
+  if (
+    !supRow ||
+    supRow.role !== 'supervisor' ||
+    supRow.supervisorPortalUnlocked
+  ) {
+    return false;
+  }
+
+  const [pending] = await db
+    .select({ id: trainingCourseAssignments.id })
+    .from(trainingCourseAssignments)
+    .innerJoin(
+      trainingCourses,
+      eq(trainingCourseAssignments.courseId, trainingCourses.id),
+    )
+    .where(
+      and(
+        eq(trainingCourseAssignments.employeeId, employeeId),
+        isNull(trainingCourseAssignments.courseCompletedAt),
+        eq(trainingCourses.status, 'published'),
+      ),
+    )
+    .limit(1);
+
+  if (pending) return false;
+
+  const [completed] = await db
+    .select({ id: trainingCourseAssignments.id })
+    .from(trainingCourseAssignments)
+    .where(
+      and(
+        eq(trainingCourseAssignments.employeeId, employeeId),
+        isNotNull(trainingCourseAssignments.courseCompletedAt),
+      ),
+    )
+    .limit(1);
+
+  if (!completed) return false;
+
+  await db
+    .update(employees)
+    .set({ supervisorPortalUnlocked: true })
+    .where(eq(employees.id, employeeId));
+
+  if (supRow.userId) {
+    void notificationsService
+      .notify(supRow.userId, 'employee_activated', {
+        title: 'Congratulations! Training complete',
+        message:
+          'You completed all your assigned training. Now you can manage your team.',
+        actionUrl: '/admin/employees',
+      })
+      .catch((err) => {
+        logger.error(
+          { err, employeeId },
+          'Failed to send supervisor unlock notification',
+        );
+      });
+  }
+
+  return true;
 }
 
 /**

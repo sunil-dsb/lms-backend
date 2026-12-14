@@ -12,6 +12,7 @@ import { logger } from '../../config/logger.ts';
 
 import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
 import * as notificationsService from '../v1/notifications.service.ts';
+import { tryUnlockSupervisorPortal } from './course-progress.service.ts';
 
 export async function unassignCourse(
   courseId: string,
@@ -120,6 +121,9 @@ export async function unassignCourse(
   });
 
   if (employeeIds.length > 0) {
+    await Promise.all(
+      employeeIds.map((empId) => tryUnlockSupervisorPortal(empId)),
+    );
     db.select({ userId: employees.userId })
       .from(employees)
       .where(inArray(employees.id, employeeIds))

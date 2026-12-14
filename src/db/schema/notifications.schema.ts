@@ -23,6 +23,7 @@ export const NOTIFICATION_TYPES = [
   'employee_joined',
   'employee_updated',
   'employee_activated',
+  'supervisor_unlocked',
   'employee_role_changed',
   'invite_pending',
   'promo_announcement',
