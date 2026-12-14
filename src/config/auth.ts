@@ -117,15 +117,12 @@ export const auth = betterAuth({
         }
 
         try {
-          const html = passwordResetTemplate(
-            'Reset Your Password',
-            `We received a request to reset your password. Use the verification code below to proceed. It expires in <strong>10 minutes</strong>.`,
-            otp,
-          );
+          const { subject, html, text } = passwordResetTemplate({ otp });
           await sendEmail({
             to: email,
-            subject: 'Your Password Reset Code',
+            subject,
             html,
+            text,
           });
           console.log(`[EMAIL OTP] Reset OTP sent successfully to ${email}`);
         } catch (error) {

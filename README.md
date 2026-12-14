@@ -164,8 +164,8 @@ Code is grouped by feature: everything for one feature (routes, controller, serv
 |   |   |-- auth.ts           Better Auth instance (plugins, sessions, cookies, invite and OTP emails)
 |   |   |-- storage.ts        Cloudflare R2 (S3) client: putObject, publicUrlFor
 |   |   `-- email/            Resend client and HTML email templates
-|   |-- middleware/           require-auth, require-roles, validate, rate-limit, request-id, not-found, error-handler
-|   |-- shared/               api-error, api-response, catch-async, pagination, common.validation (uuid checks)
+|   |-- middleware/           require-auth, validate, rate-limit, request-id, not-found, error-handler
+|   |-- shared/               api-error, api-response, catch-async, pagination, middleware, common.validation
 |   |-- modules/
 |   |   |-- auth/             auth.routes.ts, auth.controller.ts, auth.service.ts, auth.validation.ts
 |   |   |-- employees/        same files plus employees.mapper.ts (the employee response shapes)
@@ -245,7 +245,7 @@ Roles are `super_admin`, `manager`, `employee` (defined in [src/db/schema/employ
 
 - **`requireAuth`** ([src/middleware/require-auth.ts](src/middleware/require-auth.ts)) - validates the session (cookie or Bearer token), loads the linked employee, and rejects inactive employees with `401`. A user with **no employee row** is a **super admin** only when `user.role = 'super_admin'` (`req.isSuperAdmin = true`, `req.employee.id = ''`). Any other user without an employee row, for example a self sign-up, gets `403`.
 - **Making someone a super admin:** `pnpm admin:promote <email>` (or `--revoke`). The role cannot be set through sign-up. The seed does this for the dev admin automatically.
-- **`requireRoles([...])`** ([src/middleware/require-roles.ts](src/middleware/require-roles.ts)) - checks the role, active status, and fills `req.employee`.
+- **`requireRoles([...])`** ([src/shared/middleware/requireRoles.middleware.ts](src/shared/middleware/requireRoles.middleware.ts)) - checks the role, active status, and fills `req.employee`.
 - Optional header `X-Device-Mode: shared` marks a kiosk or shared device. It is exposed as `deviceMode` on the request and in `/me`.
 
 Currently every write route requires `super_admin`. `manager` exists as a role but no route grants it extra rights yet.

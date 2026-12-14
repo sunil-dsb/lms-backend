@@ -111,7 +111,7 @@ Dependencies flow one way: **routes -> controller -> service -> db**.
 | Module folder           | plural, kebab-case, matches the URL segment                                             | `modules/quizzes/` for `/quizzes`   |
 | Module files            | `<module>.<role>.ts`; role is `routes`, `controller`, `service`, `validation`, `mapper` | `quizzes.service.ts`                |
 | Table files             | `db/schema/<name>.schema.ts`, plural                                                    | `employees.schema.ts`               |
-| Middleware, lib, shared | kebab-case, no suffix                                                                   | `require-roles.ts`, `api-error.ts`  |
+| Middleware, lib, shared | kebab-case, no suffix unless an established module convention applies                 | `require-auth.ts`, `api-error.ts`  |
 | Tests                   | `tests/e2e/<module>.test.mjs`                                                           | `jobs.test.mjs`                     |
 | Functions, variables    | camelCase, verb first                                                                   | `listJobs`, `createJob`             |
 | Types, classes          | PascalCase                                                                              | `PublicJob`, `ApiError`             |
@@ -188,7 +188,7 @@ Response bodies (do not invent new shapes):
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Success               | `{ success: true, message, data }`                                                                                      |
 | ApiError / validation | `{ success: false, code, message, errors? }`                                                                            |
-| Legacy (do not add)   | `{ error: { code, message } }` - still used by `require-auth`, `require-roles`, `not-found` and a few 409s in employees |
+| Legacy (do not add)   | `{ error: { code, message } }` - still used by `requireAuth`, `requireRoles`, `not-found` and a few 409s in employees |
 
 Throwing:
 
@@ -241,7 +241,7 @@ Never edit a generated migration. Data changes (backfills) do not belong in migr
 
 ## 9. Auth, config, outside services
 
-- **Auth**: `requireAuth` (`src/middleware/require-auth.ts`) resolves the Better Auth session (cookie or `Authorization: Bearer`), loads the employee and sets `req.employee`. `requireRoles([...])` checks the role. Roles: `super_admin`, `manager`, `employee`.
+- **Auth**: `requireAuth` (`src/middleware/require-auth.ts`) resolves the Better Auth session (cookie or `Authorization: Bearer`), loads the employee and sets `req.employee`. `requireRoles([...])` (`src/shared/middleware/requireRoles.middleware.ts`) checks the role. Roles: `super_admin`, `manager`, `employee`.
 - **Super admin** = a Better Auth user with `user.role = 'super_admin'` and **no** employee row (`req.isSuperAdmin`, `req.employee.id === ''`). Grant it only with `pnpm admin:promote <email>`; sign-up can never set it. A user with neither an employee row nor that role gets 403.
 - Anything that writes a password itself must hash it with `hashPassword` from `better-auth/crypto`; Better Auth verifies with scrypt.
 - **Config**: every env var is declared in the Zod schema in `src/config/env.ts` and read as `config.<name>`. `process.env` appears nowhere else in `src/`. Add new variables to README's environment table too.
