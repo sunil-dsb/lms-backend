@@ -215,6 +215,7 @@ export async function assignCourse(
       }
     }
 
+    let newlyAssignedIds: string[] = [];
     if (input.mode === 'replace') {
       // A supervisor's replace only touches their own team. Managers/admins
       // keep the original whole-course replace behaviour.
@@ -240,6 +241,28 @@ export async function assignCourse(
             ),
           );
       }
+      const existingAssignmentRows =
+        targetEmployeeIds.length > 0
+          ? await tx
+              .select({ employeeId: trainingCourseAssignments.employeeId })
+              .from(trainingCourseAssignments)
+              .where(
+                and(
+                  eq(trainingCourseAssignments.courseId, courseId),
+                  inArray(
+                    trainingCourseAssignments.employeeId,
+                    targetEmployeeIds,
+                  ),
+                ),
+              )
+          : [];
+      const alreadyAssignedSet = new Set(
+        existingAssignmentRows.map((r) => r.employeeId),
+      );
+      newlyAssignedIds = targetEmployeeIds.filter(
+        (id) => !alreadyAssignedSet.has(id),
+      );
+
       if (targetEmployeeIds.length > 0) {
         await tx
           .insert(trainingCourseAssignments)
@@ -409,7 +432,7 @@ export async function assignCourse(
       courseId,
       assignedCount: targetEmployeeIds.length,
       assignUsers: nextUsers,
-      _notifyEmployeeIds: targetEmployeeIds,
+      _notifyEmployeeIds: newlyAssignedIds,
       _courseTitle: existing.titleEn,
       _dueDate: assignmentDueDate,
     };
