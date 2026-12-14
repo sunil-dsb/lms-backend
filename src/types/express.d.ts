@@ -20,6 +20,7 @@ export interface AuthedEmployee {
   status: 'pending' | 'active' | 'deactivated';
   stationIds?: string[] | null;
   jobIds?: string[] | null;
+  supervisorPortalUnlocked: boolean;
 }
 
 declare global {

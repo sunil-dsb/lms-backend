@@ -25,6 +25,7 @@ import {
 } from '../../controllers/v1/courses.controller.ts';
 import { requireAuth } from '../../config/middleware.ts';
 import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
+import { requireSupervisorPortalUnlocked } from '../../shared/middleware/requireSupervisorPortalUnlocked.middleware.ts';
 import { createLimiter } from '../../shared/middleware/rateLimit.middleware.ts';
 
 const coursesRoute: Router = express.Router();
@@ -35,12 +36,14 @@ coursesRoute.get(
   '/admin/progress/export',
   requireAuth,
   requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
   exportTrainingProgress,
 );
 coursesRoute.get(
   '/admin/progress',
   requireAuth,
   requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
   getTrainingProgress,
 );
 coursesRoute.post(
@@ -77,15 +80,22 @@ coursesRoute.get(
   '/:id/assignments',
   requireAuth,
   requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
   getCourseAssignments,
 );
 coursesRoute.get(
   '/:id/versions',
   requireAuth,
   requireRoles(['super_admin', 'manager', 'supervisor', 'employee']),
+  requireSupervisorPortalUnlocked,
   getCourseVersions,
 );
-coursesRoute.get('/:id', requireAuth, getCourse);
+coursesRoute.get(
+  '/:id',
+  requireAuth,
+  requireSupervisorPortalUnlocked,
+  getCourse,
+);
 coursesRoute.get(
   '/:id/progress',
   requireAuth,
@@ -115,6 +125,7 @@ coursesRoute.post(
   '/:id/assignment-readiness',
   requireAuth,
   requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
   checkAssignmentReadiness,
 );
 
@@ -122,6 +133,7 @@ coursesRoute.post(
   '/:id/assign',
   requireAuth,
   requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
   assignCourse,
 );
 
@@ -129,6 +141,7 @@ coursesRoute.post(
   '/:id/unassign',
   requireAuth,
   requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
   unassignCourse,
 );
 
@@ -136,6 +149,7 @@ coursesRoute.patch(
   '/:id/assignments',
   requireAuth,
   requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
   updateCourseAssignments,
 );
 

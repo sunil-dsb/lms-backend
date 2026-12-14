@@ -2,6 +2,10 @@ import express, { type Router } from 'express';
 import * as employeesController from '../../controllers/v1/employees.controller.ts';
 import { requireAuth } from '../../config/middleware.ts';
 import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
+import {
+  requireSupervisorPortalUnlocked,
+  requireSupervisorPortalUnlockedUnlessSelf,
+} from '../../shared/middleware/requireSupervisorPortalUnlocked.middleware.ts';
 import { validate } from '../../shared/middleware/validate.ts';
 import { updateMyProfileSchema } from '../../shared/validations/employees.schema.ts';
 
@@ -24,6 +28,7 @@ employeesRoute.get(
 employeesRoute.get(
   '/subordinates',
   requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
   employeesController.getSubordinates,
 );
 
@@ -51,18 +56,21 @@ employeesRoute.patch(
 employeesRoute.get(
   '/',
   requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
   employeesController.listEmployees,
 );
 
 employeesRoute.get(
   '/:id',
   requireRoles(['super_admin', 'manager', 'supervisor', 'employee']),
+  requireSupervisorPortalUnlockedUnlessSelf,
   employeesController.getEmployee,
 );
 
 employeesRoute.get(
   '/:id/training',
   requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
   employeesController.getEmployeeTraining,
 );
 

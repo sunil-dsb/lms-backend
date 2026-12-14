@@ -141,6 +141,20 @@
       "when": 1796363558673,
       "tag": "0019_daffy_nightshade",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796919897038,
+      "tag": "0020_magical_pretty_boy",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796920079478,
+      "tag": "0021_orange_shockwave",
+      "breakpoints": true
     }
   ]
 }

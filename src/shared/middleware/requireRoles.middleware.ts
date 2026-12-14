@@ -45,6 +45,7 @@ export const requireRoles = (allowedRoles: Role[]) => {
         status: employees.status,
         stationIds: employees.stationIds,
         jobIds: employees.jobIds,
+        supervisorPortalUnlocked: employees.supervisorPortalUnlocked,
       })
       .from(employees)
       .where(eq(employees.id, req.session.employeeId))
@@ -88,6 +89,7 @@ export const requireRoles = (allowedRoles: Role[]) => {
       status: row.status,
       stationIds: row.stationIds || [],
       jobIds: row.jobIds || [],
+      supervisorPortalUnlocked: row.supervisorPortalUnlocked,
     };
     req.employee = safe;
     next();

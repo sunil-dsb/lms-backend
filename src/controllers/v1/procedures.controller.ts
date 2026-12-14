@@ -88,14 +88,19 @@ export const getAllProcedures = catchAsync(
             ? true
             : undefined;
 
+    const isSupervisor = req.employee?.role === 'supervisor';
     const paginatedResult = await proceduresService.listProcedures(
-      {
-        search,
-        isPromo,
-        ...(req.employee?.role === 'supervisor'
-          ? { status: 'published' as const }
-          : {}),
-      },
+      isSupervisor
+        ? {
+            search,
+            isPromo,
+            status: 'published' as const,
+            stationIds: req.employee?.stationIds || [],
+            assignedEmployeeId: req.employee?.id,
+            employeeId: req.employee?.id,
+            scope: 'all',
+          }
+        : { search, isPromo },
       page,
       limit,
     );
@@ -275,17 +280,34 @@ export const filterProcedures = catchAsync(
             ? true
             : undefined;
 
+    const isSupervisor = req.employee?.role === 'supervisor';
     const paginatedResult = await proceduresService.listProcedures(
-      {
-        status,
-        isPromo,
-        stationIds,
-        subcategoryIds,
-        categoryIds,
-        categoryType,
-        search,
-        showInListing: status === 'archived' ? undefined : true,
-      },
+      isSupervisor
+        ? {
+            status: 'published' as const,
+            isPromo,
+            // Supervisors have no station scope. Use the employee visibility
+            // rules instead of the station filters a manager may send.
+            stationIds: req.employee?.stationIds || [],
+            assignedEmployeeId: req.employee?.id,
+            employeeId: req.employee?.id,
+            scope: 'all',
+            subcategoryIds,
+            categoryIds,
+            categoryType,
+            search,
+            showInListing: true,
+          }
+        : {
+            status,
+            isPromo,
+            stationIds,
+            subcategoryIds,
+            categoryIds,
+            categoryType,
+            search,
+            showInListing: status === 'archived' ? undefined : true,
+          },
       page,
       limit,
     );
@@ -314,12 +336,21 @@ export const getProcedure = catchAsync(
       });
     }
 
+    // Optional: trainingCourseId allows viewing procedures linked to an
+    // in-progress course assignment (e.g., chapter procedure or linked_procedures)
+    const trainingCourseId =
+      typeof req.query.trainingCourseId === 'string' &&
+      req.query.trainingCourseId.trim().length > 0
+        ? req.query.trainingCourseId.trim()
+        : undefined;
+
     const procedure = await proceduresService.getProcedureBySlug(slug, {
       role: req.isSuperAdmin
         ? 'super_admin'
         : (req.employee?.role ?? 'employee'),
       employeeId: req.employee?.id ?? '',
       isSuperAdmin: req.isSuperAdmin,
+      trainingCourseId,
     });
     if (
       !procedure ||

@@ -10,6 +10,7 @@ import {
   trainingCourseAssignments,
   trainingCourses,
 } from '../../db/index.ts';
+import { evaluateSupervisorPortalAccess } from './supervisor-portal.service.ts';
 
 export async function getCourseProgress(courseId: string, employeeId: string) {
   const [assignment] = await db
@@ -185,23 +186,23 @@ export async function completeCurrentChapter(
   });
 
   if (result.courseCompletedAt) {
-    Promise.all([
-      db
-        .select({ userId: employees.userId })
-        .from(employees)
-        .where(eq(employees.id, employeeId))
-        .limit(1),
-      db
-        .select({ titleEn: trainingCourses.titleEn })
-        .from(trainingCourses)
-        .where(eq(trainingCourses.id, courseId))
-        .limit(1),
-    ])
-      .then(([empRows, courseRows]) => {
-        const userId = empRows[0]?.userId;
-        const courseTitle = courseRows[0]?.titleEn ?? 'your course';
-        if (!userId) return;
-        return notificationsService.notify(
+    try {
+      const [empRows, courseRows] = await Promise.all([
+        db
+          .select({ userId: employees.userId })
+          .from(employees)
+          .where(eq(employees.id, employeeId))
+          .limit(1),
+        db
+          .select({ titleEn: trainingCourses.titleEn })
+          .from(trainingCourses)
+          .where(eq(trainingCourses.id, courseId))
+          .limit(1),
+      ]);
+      const userId = empRows[0]?.userId;
+      const courseTitle = courseRows[0]?.titleEn ?? 'your course';
+      if (userId) {
+        await notificationsService.notify(
           userId,
           'course_completed',
           {
@@ -212,13 +213,25 @@ export async function completeCurrentChapter(
           },
           { skipEmail: true },
         );
-      })
-      .catch((err) => {
-        logger.error(
-          { err, courseId, employeeId },
-          'Failed to send course_completed notification',
-        );
-      });
+      }
+    } catch (err) {
+      logger.error(
+        { err, courseId, employeeId },
+        'Failed to send course_completed notification',
+      );
+    }
+
+    // This must run independently of notification delivery: a failed
+    // notification must never leave a supervisor locked after completing all
+    // of their published training.
+    try {
+      await evaluateSupervisorPortalAccess(employeeId);
+    } catch (err) {
+      logger.error(
+        { err, courseId, employeeId },
+        'Failed to evaluate supervisor portal access',
+      );
+    }
   }
 
   return result;

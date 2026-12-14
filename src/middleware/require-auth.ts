@@ -53,6 +53,7 @@ export async function requireAuth(
         role: employees.role,
         stationIds: employees.stationIds,
         jobIds: employees.jobIds,
+        supervisorPortalUnlocked: employees.supervisorPortalUnlocked,
       },
     })
     .from(user)
@@ -137,6 +138,7 @@ export async function requireAuth(
     role: employee.role,
     stationIds: employee.stationIds || [],
     jobIds: employee.jobIds || [],
+    supervisorPortalUnlocked: employee.supervisorPortalUnlocked,
   };
   req.deviceMode =
     req.headers['x-device-mode'] === 'shared' ? 'shared' : 'personal';
