@@ -4,7 +4,11 @@ import * as notificationsService from '../v1/notifications.service.ts';
 import { SQL, and, eq, inArray, sql, or } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
-import { procedures, type ProcedureStatus } from '../../db/index.ts';
+import {
+  procedures,
+  categories,
+  type ProcedureStatus,
+} from '../../db/index.ts';
 
 import { logger } from '../../config/logger.ts';
 
@@ -530,7 +534,7 @@ export function extractBlocks(raw: unknown): unknown[] {
   return [];
 }
 
-export function assertCanPublish(procedure: {
+export async function assertCanPublish(procedure: {
   titleEn?: string | null | undefined;
   titleEs?: string | null | undefined;
   purposeEn?: string | null | undefined;
@@ -539,7 +543,7 @@ export function assertCanPublish(procedure: {
   stationIds?: string[] | null | undefined;
   blocksEn?: unknown;
   blocksEs?: unknown;
-}): void {
+}): Promise<void> {
   if (!procedure.titleEn || procedure.titleEn.trim().length === 0) {
     throw Object.assign(
       new ApiError('English title is required to publish a procedure.', 400),
@@ -579,13 +583,24 @@ export function assertCanPublish(procedure: {
   }
 
   if (!procedure.stationIds || procedure.stationIds.length === 0) {
-    throw Object.assign(
-      new ApiError(
-        'At least one station is required to publish a procedure.',
-        400,
-      ),
-      { errorCode: 'STATIONS_REQUIRED' },
-    );
+    const [sub] = await db
+      .select({ nameEn: categories.nameEn })
+      .from(subcategories)
+      .innerJoin(categories, eq(categories.id, subcategories.categoryId))
+      .where(eq(subcategories.id, procedure.subcategoryId))
+      .limit(1);
+    const isGeneral =
+      sub?.nameEn?.toLowerCase() === 'general' ||
+      sub?.nameEn?.toLowerCase() === 'onboarding';
+    if (!isGeneral) {
+      throw Object.assign(
+        new ApiError(
+          'At least one station is required to publish a procedure.',
+          400,
+        ),
+        { errorCode: 'STATIONS_REQUIRED' },
+      );
+    }
   }
 
   const enBlocks = extractBlocks(procedure.blocksEn);

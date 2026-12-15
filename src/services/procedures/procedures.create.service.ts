@@ -46,7 +46,7 @@ export async function createProcedure(
   assertRecipeIngredientsAlign(bodyEs.blocks, 'es');
 
   if (input.status === 'published') {
-    assertCanPublish({
+    await assertCanPublish({
       titleEn: input.titleEn,
       titleEs: input.titleEs,
       purposeEn: input.purposeEn,

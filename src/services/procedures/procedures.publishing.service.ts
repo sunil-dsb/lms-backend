@@ -187,7 +187,7 @@ export async function publishProcedure(
     );
   }
 
-  assertCanPublish({
+  await assertCanPublish({
     titleEn: existing.proc.titleEn,
     titleEs: existing.proc.titleEs,
     purposeEn: existing.proc.purposeEn,
