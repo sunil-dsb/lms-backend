@@ -155,6 +155,13 @@
       "when": 1796920079478,
       "tag": "0021_orange_shockwave",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797327983511,
+      "tag": "0022_powerful_dazzler",
+      "breakpoints": true
     }
   ]
 }
