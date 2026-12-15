@@ -25,5 +25,6 @@ export {
   getManagerSubordinates,
   setSupervisorSubordinates,
   setManagerSupervisors,
+  validateHierarchyTargets,
 } from './employee-relationships.service.ts';
 export { listSupervisors, listManagers } from './employee-directory.service.ts';

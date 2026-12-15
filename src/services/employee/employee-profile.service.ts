@@ -2,7 +2,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
-  employeeSupervisors,
+  employeeSuperiors,
   supervisorManagers,
 } from '../../db/index.ts';
 import ApiError from '../../shared/utils/ApiError.ts';
@@ -130,10 +130,10 @@ export async function completeProfileTransaction(
     })
     .from(employees)
     .innerJoin(
-      employeeSupervisors,
-      eq(employees.id, employeeSupervisors.supervisorId),
+      employeeSuperiors,
+      eq(employees.id, employeeSuperiors.superiorId),
     )
-    .where(eq(employeeSupervisors.employeeId, employeeId));
+    .where(eq(employeeSuperiors.employeeId, employeeId));
 
   // Get manager(s) for this employee's supervisor(s)
   let managerRows: { id: string; userId: string | null; name: string }[] = [];

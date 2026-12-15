@@ -292,12 +292,22 @@ export const adminInviteSchema = baseEmployeeSchema
           message: 'At least one kitchen station is required for employees',
         });
       }
-      if (!data.supervisorIds || data.supervisorIds.length === 0) {
+      const hasSupervisors = (data.supervisorIds?.length ?? 0) > 0;
+      const hasManagers = (data.managerIds?.length ?? 0) > 0;
+      if (!hasSupervisors && !hasManagers) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['supervisorIds'],
           message:
-            'At least one reporting supervisor is required for employees',
+            'At least one reporting supervisor or manager is required for employees',
+        });
+      }
+      if (hasSupervisors && hasManagers) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['managerIds'],
+          message:
+            'An employee cannot have both direct supervisors and direct managers',
         });
       }
     }
@@ -428,36 +438,53 @@ export const adminUpdateSchema = baseEmployeeSchema
       data.accessLevel === 'employee' ||
       data.jobIds !== undefined ||
       data.stationIds !== undefined ||
-      data.supervisorIds !== undefined
+      data.supervisorIds !== undefined ||
+      data.managerIds !== undefined
     ) {
       const jobIds = data.jobIds ?? [];
       const stationIds = data.stationIds ?? [];
       const supervisorIds = data.supervisorIds ?? [];
+      const managerIds = data.managerIds ?? [];
 
-      if (jobIds.length === 0) {
+      if (data.jobIds !== undefined && jobIds.length === 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['jobIds'],
           message: 'At least one job role is required for employees',
         });
       }
-      if (stationIds.length === 0) {
+      if (data.stationIds !== undefined && stationIds.length === 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['stationIds'],
           message: 'At least one kitchen station is required for employees',
         });
       }
-      if (supervisorIds.length === 0) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['supervisorIds'],
-          message:
-            'At least one reporting supervisor is required for employees',
-        });
+      if (
+        data.accessLevel === 'employee' ||
+        data.supervisorIds !== undefined ||
+        (data.accessLevel !== 'supervisor' && data.managerIds !== undefined)
+      ) {
+        const hasSupervisors = supervisorIds.length > 0;
+        const hasManagers = managerIds.length > 0;
+        if (hasSupervisors && hasManagers) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['managerIds'],
+            message:
+              'An employee cannot have both direct supervisors and direct managers',
+          });
+        } else if (!hasSupervisors && !hasManagers) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['supervisorIds'],
+            message:
+              'At least one reporting supervisor or manager is required for employees',
+          });
+        }
       }
     }
-    if (data.accessLevel === 'supervisor' || data.managerIds !== undefined) {
+    if (data.accessLevel === 'supervisor') {
       const managerIds = data.managerIds ?? [];
       if (managerIds.length === 0) {
         ctx.addIssue({

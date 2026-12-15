@@ -1,10 +1,11 @@
-import { inArray, eq } from 'drizzle-orm';
+import { inArray, eq, and } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
   locations,
   jobs,
   stations,
+  employeeSuperiors,
   supervisorManagers,
 } from '../../db/index.ts';
 import {
@@ -112,6 +113,7 @@ export async function buildEmployeeResponse(
     supervisorsList,
     managersList,
     directSubordinates,
+    directEmployeeRows,
   ] = await Promise.all([
     getJobsAndStationsMap(employee.jobIds || [], employee.stationIds || []),
     getEmployeeSupervisors(employee.id),
@@ -136,6 +138,26 @@ export async function buildEmployeeResponse(
             )
             .where(eq(supervisorManagers.managerId, employee.id))
         : Promise.resolve([]),
+    employee.role === 'manager'
+      ? db
+          .select({
+            id: employees.id,
+            name: employees.name,
+            email: employees.email,
+            employeeCode: employees.employeeCode,
+            locationId: employees.locationId,
+            role: employees.role,
+            status: employees.status,
+          })
+          .from(employeeSuperiors)
+          .innerJoin(employees, eq(employees.id, employeeSuperiors.employeeId))
+          .where(
+            and(
+              eq(employeeSuperiors.superiorId, employee.id),
+              eq(employees.role, 'employee'),
+            ),
+          )
+      : Promise.resolve([]),
   ]);
 
   const resolvedJobs = (employee.jobIds || [])
@@ -151,6 +173,12 @@ export async function buildEmployeeResponse(
     viewerRole !== 'manager' &&
     viewerRole !== 'self';
 
+  const directSupervisors = supervisorsList.filter((s) => s.role !== 'manager');
+  const directManagers =
+    employee.role === 'employee'
+      ? supervisorsList.filter((s) => s.role === 'manager')
+      : managersList;
+
   return {
     ...publicEmployee(employee, maskSin),
     locationName: locName ?? null,
@@ -160,11 +188,13 @@ export async function buildEmployeeResponse(
     roleIds: employee.jobIds || [],
     stations: resolvedStations,
     stationIds: employee.stationIds || [],
-    supervisors: supervisorsList,
-    supervisorIds: supervisorsList.map((s) => s.id),
-    managers: managersList,
-    managerIds: managersList.map((m) => m.id),
+    supervisors: directSupervisors,
+    supervisorIds: directSupervisors.map((s) => s.id),
+    managers: directManagers,
+    managerIds: directManagers.map((m) => m.id),
     subordinates: directSubordinates,
     subordinateIds: directSubordinates.map((s) => s.id),
+    directEmployees: directEmployeeRows,
+    directEmployeeIds: directEmployeeRows.map((e) => e.id),
   };
 }

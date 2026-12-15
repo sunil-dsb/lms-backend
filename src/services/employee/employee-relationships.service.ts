@@ -2,7 +2,7 @@ import { eq, inArray, and, ne } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
-  employeeSupervisors,
+  employeeSuperiors,
   supervisorManagers,
 } from '../../db/index.ts';
 
@@ -11,6 +11,79 @@ import type { EmployeeRole, EmployeeStatus } from '../../db/index.ts';
 import { logger } from '../../config/logger.ts';
 
 import * as notificationsService from '../v1/notifications.service.ts';
+import ApiError from '../../shared/utils/ApiError.ts';
+
+type DbLike = Pick<typeof db, 'select'>;
+
+/**
+ * Validates that every target ID exists, is not the employee themselves,
+ * has one of the allowed roles, and belongs to the same location.
+ */
+export async function validateHierarchyTargets(params: {
+  targetIds: string[];
+  allowedRoles: EmployeeRole[];
+  locationId: string;
+  excludeEmployeeId?: string;
+  fieldLabel: string;
+  client?: DbLike;
+}): Promise<void> {
+  const uniqueIds = Array.from(new Set(params.targetIds));
+  if (uniqueIds.length === 0) return;
+
+  if (
+    params.excludeEmployeeId &&
+    uniqueIds.includes(params.excludeEmployeeId)
+  ) {
+    throw new ApiError(
+      'An employee cannot be assigned to themselves',
+      400,
+      true,
+      '',
+      { code: 'INVALID_INPUT' },
+    );
+  }
+
+  const client = params.client ?? db;
+  const rows = await client
+    .select({
+      id: employees.id,
+      role: employees.role,
+      locationId: employees.locationId,
+    })
+    .from(employees)
+    .where(inArray(employees.id, uniqueIds));
+
+  if (rows.length !== uniqueIds.length) {
+    throw new ApiError(
+      `One or more selected ${params.fieldLabel} do not exist`,
+      400,
+      true,
+      '',
+      { code: 'INVALID_INPUT' },
+    );
+  }
+
+  for (const row of rows) {
+    if (!params.allowedRoles.includes(row.role as EmployeeRole)) {
+      throw new ApiError(
+        `Invalid role for ${params.fieldLabel}: expected ${params.allowedRoles.join(' or ')}`,
+        400,
+        true,
+        '',
+        { code: 'INVALID_INPUT' },
+      );
+    }
+    if (row.locationId !== params.locationId) {
+      throw new ApiError(
+        `Selected ${params.fieldLabel} must belong to the same location`,
+        400,
+        true,
+        '',
+        { code: 'INVALID_INPUT' },
+      );
+    }
+  }
+}
 
 export async function getEmployeeSupervisors(employeeId: string) {
   const rows = await db
@@ -20,9 +93,9 @@ export async function getEmployeeSupervisors(employeeId: string) {
       email: employees.email,
       role: employees.role,
     })
-    .from(employeeSupervisors)
-    .innerJoin(employees, eq(employees.id, employeeSupervisors.supervisorId))
-    .where(eq(employeeSupervisors.employeeId, employeeId));
+    .from(employeeSuperiors)
+    .innerJoin(employees, eq(employees.id, employeeSuperiors.superiorId))
+    .where(eq(employeeSuperiors.employeeId, employeeId));
   return rows;
 }
 
@@ -51,12 +124,12 @@ export async function getSupervisorSubordinates(supervisorId: string) {
       role: employees.role,
       status: employees.status,
     })
-    .from(employeeSupervisors)
-    .innerJoin(employees, eq(employees.id, employeeSupervisors.employeeId))
+    .from(employeeSuperiors)
+    .innerJoin(employees, eq(employees.id, employeeSuperiors.employeeId))
     .where(
       and(
-        eq(employeeSupervisors.supervisorId, supervisorId),
-        ne(employeeSupervisors.employeeId, supervisorId),
+        eq(employeeSuperiors.superiorId, supervisorId),
+        ne(employeeSuperiors.employeeId, supervisorId),
       ),
     );
   return rows.filter((r) => r.id !== supervisorId);
@@ -110,12 +183,12 @@ export async function getManagerSubordinates(managerId: string) {
         role: employees.role,
         status: employees.status,
       })
-      .from(employeeSupervisors)
-      .innerJoin(employees, eq(employees.id, employeeSupervisors.employeeId))
+      .from(employeeSuperiors)
+      .innerJoin(employees, eq(employees.id, employeeSuperiors.employeeId))
       .where(
         and(
-          inArray(employeeSupervisors.supervisorId, targetSupervisorIds),
-          ne(employeeSupervisors.employeeId, managerId),
+          inArray(employeeSuperiors.superiorId, targetSupervisorIds),
+          ne(employeeSuperiors.employeeId, managerId),
         ),
       );
   }
@@ -265,6 +338,7 @@ export function notifyEmployeesAddedToSupervisors(
           id: employees.id,
           name: employees.name,
           userId: employees.userId,
+          role: employees.role,
         })
         .from(employees)
         .where(inArray(employees.id, supervisorIdList)),
@@ -319,6 +393,11 @@ export function notifyEmployeesAddedToSupervisors(
       }
     }
 
+    const allManagers =
+      supervisorRows.length > 0 &&
+      supervisorRows.every((s) => s.role === 'manager');
+    const leaderRoleLabel = allManagers ? 'manager' : 'supervisor';
+
     const adminRecipients = adminUserIds.filter(
       (id) => !supervisorRows.some((supervisor) => supervisor.userId === id),
     );
@@ -331,7 +410,7 @@ export function notifyEmployeesAddedToSupervisors(
             ? `Employee assigned: ${names}`
             : `${employeeRows.length} employees assigned`,
           message: one
-            ? `${names} is now under supervisor ${supervisorNames.join(', ')}.`
+            ? `${names} is now under ${leaderRoleLabel} ${supervisorNames.join(', ')}.`
             : `${names} are now under ${supervisorNames.join(', ')}.`,
           actionUrl:
             supervisorIdList.length === 1 && singleSupervisorId
@@ -366,24 +445,24 @@ export async function setSupervisorSubordinates(
   await db.transaction(async (tx) => {
     // Capture the current links so we only notify for newly added employees.
     const previous = await tx
-      .select({ employeeId: employeeSupervisors.employeeId })
-      .from(employeeSupervisors)
-      .where(eq(employeeSupervisors.supervisorId, supervisorId));
+      .select({ employeeId: employeeSuperiors.employeeId })
+      .from(employeeSuperiors)
+      .where(eq(employeeSuperiors.superiorId, supervisorId));
     const previousSet = new Set(previous.map((row) => row.employeeId));
 
     // 1. Remove existing employee-supervisor links for this supervisor
     await tx
-      .delete(employeeSupervisors)
-      .where(eq(employeeSupervisors.supervisorId, supervisorId));
+      .delete(employeeSuperiors)
+      .where(eq(employeeSuperiors.superiorId, supervisorId));
 
     // 2. If new employees provided, insert them
     const uniqueEmployeeIds = Array.from(new Set(employeeIds)).filter(
       (id) => id !== supervisorId,
     );
     if (uniqueEmployeeIds.length > 0) {
-      await tx.insert(employeeSupervisors).values(
+      await tx.insert(employeeSuperiors).values(
         uniqueEmployeeIds.map((employeeId) => ({
-          supervisorId,
+          superiorId: supervisorId,
           employeeId,
         })),
       );
