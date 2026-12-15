@@ -6,7 +6,7 @@ import {
   locations,
   stations,
   jobs,
-  employeeSupervisors,
+  employeeSuperiors,
   supervisorManagers,
 } from '../../db/index.ts';
 import ApiError from '../../shared/utils/ApiError.ts';
@@ -25,6 +25,7 @@ import { normalizeName } from './employee-invites.service.ts';
 import {
   notifyEmployeesAddedToSupervisors,
   notifySupervisorsAddedToManagers,
+  validateHierarchyTargets,
 } from './employee-relationships.service.ts';
 
 export interface AdminUpdateEmployeeInput {
@@ -246,27 +247,59 @@ export async function updateEmployeeTransaction(
 
     // Remove relationships that only make sense for the employee's old role.
     // The edit form sends the new role's relationships separately below.
+    // If role is changing, enforce that subordinates are reassigned first
     if (
       input.accessLevel !== undefined &&
       input.accessLevel !== existing.role
     ) {
       if (existing.role === 'manager') {
-        await tx
-          .delete(supervisorManagers)
-          .where(eq(supervisorManagers.managerId, id));
+        const [hasSupSub, hasEmpSub] = await Promise.all([
+          tx
+            .select({ id: supervisorManagers.id })
+            .from(supervisorManagers)
+            .where(eq(supervisorManagers.managerId, id))
+            .limit(1),
+          tx
+            .select({ id: employeeSuperiors.id })
+            .from(employeeSuperiors)
+            .where(eq(employeeSuperiors.superiorId, id))
+            .limit(1),
+        ]);
+        if (hasSupSub.length > 0 || hasEmpSub.length > 0) {
+          throw new ApiError(
+            'Please reassign all supervisors and employees under this manager before changing their role.',
+            400,
+            true,
+            '',
+            { code: 'SUBORDINATES_EXIST' },
+          );
+        }
       }
       if (existing.role === 'supervisor') {
-        await tx
-          .delete(employeeSupervisors)
-          .where(eq(employeeSupervisors.supervisorId, id));
+        if (input.accessLevel === 'employee') {
+          const hasEmpSub = await tx
+            .select({ id: employeeSuperiors.id })
+            .from(employeeSuperiors)
+            .where(eq(employeeSuperiors.superiorId, id))
+            .limit(1);
+          if (hasEmpSub.length > 0) {
+            throw new ApiError(
+              'Please reassign all employees under this supervisor before changing their role.',
+              400,
+              true,
+              '',
+              { code: 'SUBORDINATES_EXIST' },
+            );
+          }
+        }
         await tx
           .delete(supervisorManagers)
           .where(eq(supervisorManagers.supervisorId, id));
       }
       if (existing.role === 'employee') {
         await tx
-          .delete(employeeSupervisors)
-          .where(eq(employeeSupervisors.employeeId, id));
+          .delete(employeeSuperiors)
+          .where(eq(employeeSuperiors.employeeId, id));
       }
     }
 
@@ -297,49 +330,64 @@ export async function updateEmployeeTransaction(
       .where(eq(employees.id, id))
       .returning();
 
-    // Update supervisor relationships if provided
-    if (input.supervisorIds !== undefined) {
-      const previousSupervisors = await tx
-        .select({ supervisorId: employeeSupervisors.supervisorId })
-        .from(employeeSupervisors)
-        .where(eq(employeeSupervisors.employeeId, id));
-      const previousSupervisorSet = new Set(
-        previousSupervisors.map((row) => row.supervisorId),
+    const effectiveRole = updated?.role ?? existing.role;
+
+    // Update superior relationships (supervisors or direct managers) for employees
+    if (
+      effectiveRole === 'employee' &&
+      (input.supervisorIds !== undefined || input.managerIds !== undefined)
+    ) {
+      const superiorIds =
+        input.supervisorIds && input.supervisorIds.length > 0
+          ? input.supervisorIds
+          : (input.managerIds ?? []);
+
+      const previousSuperiors = await tx
+        .select({ superiorId: employeeSuperiors.superiorId })
+        .from(employeeSuperiors)
+        .where(eq(employeeSuperiors.employeeId, id));
+      const previousSuperiorSet = new Set(
+        previousSuperiors.map((row) => row.superiorId),
       );
 
       await tx
-        .delete(employeeSupervisors)
-        .where(eq(employeeSupervisors.employeeId, id));
+        .delete(employeeSuperiors)
+        .where(eq(employeeSuperiors.employeeId, id));
 
-      if (input.supervisorIds.length > 0) {
-        const sups = await tx
-          .select({ id: employees.id })
-          .from(employees)
-          .where(inArray(employees.id, input.supervisorIds));
-        if (sups.length !== input.supervisorIds.length) {
-          throw new ApiError(
-            'One or more selected supervisors do not exist.',
-            400,
-            true,
-            '',
-            { code: 'SUPERVISOR_NOT_FOUND' },
-          );
-        }
-        await tx.insert(employeeSupervisors).values(
-          input.supervisorIds.map((supervisorId) => ({
-            employeeId: id,
-            supervisorId,
-          })),
+      if (superiorIds.length === 0) {
+        throw new ApiError(
+          'At least one reporting supervisor or manager is required for employees',
+          400,
+          true,
+          '',
+          { code: 'INVALID_INPUT' },
         );
       }
+      await validateHierarchyTargets({
+        targetIds: superiorIds,
+        allowedRoles:
+          input.supervisorIds && input.supervisorIds.length > 0
+            ? ['supervisor']
+            : ['manager'],
+        locationId: input.locationId ?? existing.locationId,
+        excludeEmployeeId: id,
+        fieldLabel: 'superiors',
+        client: tx,
+      });
+      await tx.insert(employeeSuperiors).values(
+        superiorIds.map((superiorId) => ({
+          employeeId: id,
+          superiorId,
+        })),
+      );
 
-      addedSupervisorIdsForEmployee = input.supervisorIds.filter(
-        (supervisorId) => !previousSupervisorSet.has(supervisorId),
+      addedSupervisorIdsForEmployee = superiorIds.filter(
+        (superiorId) => !previousSuperiorSet.has(superiorId),
       );
     }
 
-    // Update manager relationships if provided
-    if (input.managerIds !== undefined) {
+    // Update manager relationships for supervisors
+    if (effectiveRole === 'supervisor' && input.managerIds !== undefined) {
       const previousManagers = await tx
         .select({ managerId: supervisorManagers.managerId })
         .from(supervisorManagers)
@@ -352,27 +400,30 @@ export async function updateEmployeeTransaction(
         .delete(supervisorManagers)
         .where(eq(supervisorManagers.supervisorId, id));
 
-      if (input.managerIds.length > 0) {
-        const mgrs = await tx
-          .select({ id: employees.id })
-          .from(employees)
-          .where(inArray(employees.id, input.managerIds));
-        if (mgrs.length !== input.managerIds.length) {
-          throw new ApiError(
-            'One or more selected managers do not exist.',
-            400,
-            true,
-            '',
-            { code: 'MANAGER_NOT_FOUND' },
-          );
-        }
-        await tx.insert(supervisorManagers).values(
-          input.managerIds.map((managerId) => ({
-            supervisorId: id,
-            managerId,
-          })),
+      if (input.managerIds.length === 0) {
+        throw new ApiError(
+          'At least one reporting manager is required for supervisors',
+          400,
+          true,
+          '',
+          { code: 'INVALID_INPUT' },
         );
       }
+
+      await validateHierarchyTargets({
+        targetIds: input.managerIds,
+        allowedRoles: ['manager'],
+        locationId: input.locationId ?? existing.locationId,
+        excludeEmployeeId: id,
+        fieldLabel: 'managers',
+        client: tx,
+      });
+      await tx.insert(supervisorManagers).values(
+        input.managerIds.map((managerId) => ({
+          supervisorId: id,
+          managerId,
+        })),
+      );
 
       addedManagerIdsForEmployee = input.managerIds.filter(
         (managerId) => !previousManagerSet.has(managerId),
@@ -382,26 +433,36 @@ export async function updateEmployeeTransaction(
     // Update subordinates if provided (for manager/supervisor role changes)
     if (input.subordinateIds !== undefined) {
       const targetRole = input.accessLevel ?? existing.role;
+      const targetLocationId = input.locationId ?? existing.locationId;
 
       if (targetRole === 'supervisor') {
         // Subordinates are kitchen employees
+        await validateHierarchyTargets({
+          targetIds: input.subordinateIds,
+          allowedRoles: ['employee'],
+          locationId: targetLocationId,
+          excludeEmployeeId: id,
+          fieldLabel: 'subordinates',
+          client: tx,
+        });
+
         const previousEmployees = await tx
-          .select({ employeeId: employeeSupervisors.employeeId })
-          .from(employeeSupervisors)
-          .where(eq(employeeSupervisors.supervisorId, id));
+          .select({ employeeId: employeeSuperiors.employeeId })
+          .from(employeeSuperiors)
+          .where(eq(employeeSuperiors.superiorId, id));
         const previousEmployeeSet = new Set(
           previousEmployees.map((row) => row.employeeId),
         );
 
         await tx
-          .delete(employeeSupervisors)
-          .where(eq(employeeSupervisors.supervisorId, id));
+          .delete(employeeSuperiors)
+          .where(eq(employeeSuperiors.superiorId, id));
 
         if (input.subordinateIds.length > 0) {
-          await tx.insert(employeeSupervisors).values(
+          await tx.insert(employeeSuperiors).values(
             input.subordinateIds.map((empId) => ({
               employeeId: empId,
-              supervisorId: id,
+              superiorId: id,
             })),
           );
         }
@@ -411,6 +472,15 @@ export async function updateEmployeeTransaction(
         );
       } else if (targetRole === 'manager') {
         // Subordinates are supervisors
+        await validateHierarchyTargets({
+          targetIds: input.subordinateIds,
+          allowedRoles: ['supervisor'],
+          locationId: targetLocationId,
+          excludeEmployeeId: id,
+          fieldLabel: 'subordinates',
+          client: tx,
+        });
+
         const previousSupervisors = await tx
           .select({ supervisorId: supervisorManagers.supervisorId })
           .from(supervisorManagers)

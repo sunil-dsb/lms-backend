@@ -1,6 +1,6 @@
 import { eq, inArray, and } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
-import { employees, employeeSupervisors } from '../../db/index.ts';
+import { employees, employeeSuperiors } from '../../db/index.ts';
 
 export async function listSupervisors(locationId?: string) {
   const conditions = [
@@ -30,15 +30,15 @@ export async function listSupervisors(locationId?: string) {
 
   const assignments = await db
     .select({
-      supervisorId: employeeSupervisors.supervisorId,
+      supervisorId: employeeSuperiors.superiorId,
       employeeId: employees.id,
     })
-    .from(employeeSupervisors)
-    .innerJoin(employees, eq(employees.id, employeeSupervisors.employeeId))
+    .from(employeeSuperiors)
+    .innerJoin(employees, eq(employees.id, employeeSuperiors.employeeId))
     .where(
       and(
         inArray(
-          employeeSupervisors.supervisorId,
+          employeeSuperiors.superiorId,
           supervisors.map((supervisor) => supervisor.id),
         ),
         eq(employees.role, 'employee'),

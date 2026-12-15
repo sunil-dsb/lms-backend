@@ -123,17 +123,17 @@ export const employees = pgTable(
 );
 
 // ============================================================================
-// Junction Tables for Hierarchy: Employee -> Supervisors, Supervisor -> Managers
+// Junction Tables for Hierarchy: Employee -> Superiors (Supervisor or Manager), Supervisor -> Managers
 // ============================================================================
 
-export const employeeSupervisors = pgTable(
-  'employee_supervisors',
+export const employeeSuperiors = pgTable(
+  'employee_superiors',
   {
     id: uuid('id').defaultRandom().primaryKey(),
     employeeId: uuid('employee_id')
       .notNull()
       .references(() => employees.id, { onDelete: 'cascade' }),
-    supervisorId: uuid('supervisor_id')
+    superiorId: uuid('superior_id')
       .notNull()
       .references(() => employees.id, { onDelete: 'cascade' }),
     createdAt: timestamp('created_at', { withTimezone: true })
@@ -141,12 +141,9 @@ export const employeeSupervisors = pgTable(
       .notNull(),
   },
   (t) => ({
-    uniquePair: uniqueIndex('emp_sup_pair_uniq').on(
-      t.employeeId,
-      t.supervisorId,
-    ),
+    uniquePair: uniqueIndex('emp_sup_pair_uniq').on(t.employeeId, t.superiorId),
     byEmployee: index('emp_sup_employee_idx').on(t.employeeId),
-    bySupervisor: index('emp_sup_supervisor_idx').on(t.supervisorId),
+    bySuperior: index('emp_sup_superior_idx').on(t.superiorId),
   }),
 );
 
@@ -179,11 +176,11 @@ export const supervisorManagers = pgTable(
 // ============================================================================
 
 export const employeesRelations = relations(employees, ({ many }) => ({
-  supervisors: many(employeeSupervisors, {
-    relationName: 'employee_to_supervisors',
+  superiors: many(employeeSuperiors, {
+    relationName: 'employee_to_superiors',
   }),
-  subordinates: many(employeeSupervisors, {
-    relationName: 'supervisor_to_employees',
+  subordinates: many(employeeSuperiors, {
+    relationName: 'superior_to_employees',
   }),
   managers: many(supervisorManagers, {
     relationName: 'supervisor_to_managers',
@@ -193,18 +190,18 @@ export const employeesRelations = relations(employees, ({ many }) => ({
   }),
 }));
 
-export const employeeSupervisorsRelations = relations(
-  employeeSupervisors,
+export const employeeSuperiorsRelations = relations(
+  employeeSuperiors,
   ({ one }) => ({
     employee: one(employees, {
-      fields: [employeeSupervisors.employeeId],
+      fields: [employeeSuperiors.employeeId],
       references: [employees.id],
-      relationName: 'employee_to_supervisors',
+      relationName: 'employee_to_superiors',
     }),
-    supervisor: one(employees, {
-      fields: [employeeSupervisors.supervisorId],
+    superior: one(employees, {
+      fields: [employeeSuperiors.superiorId],
       references: [employees.id],
-      relationName: 'supervisor_to_employees',
+      relationName: 'superior_to_employees',
     }),
   }),
 );
@@ -232,8 +229,8 @@ export const supervisorManagersRelations = relations(
 export type Employee = typeof employees.$inferSelect;
 export type NewEmployee = typeof employees.$inferInsert;
 
-export type EmployeeSupervisor = typeof employeeSupervisors.$inferSelect;
-export type NewEmployeeSupervisor = typeof employeeSupervisors.$inferInsert;
+export type EmployeeSuperior = typeof employeeSuperiors.$inferSelect;
+export type NewEmployeeSuperior = typeof employeeSuperiors.$inferInsert;
 
 export type SupervisorManager = typeof supervisorManagers.$inferSelect;
 export type NewSupervisorManager = typeof supervisorManagers.$inferInsert;

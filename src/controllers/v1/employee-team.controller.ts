@@ -5,7 +5,7 @@ import catchAsync from '../../shared/utils/catchAsync.ts';
 import { idParam } from '../../shared/validations/employees.schema.ts';
 import { db } from '../../db/client.ts';
 import { employees } from '../../db/index.ts';
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import {
   listSupervisors,
   listManagers,
@@ -13,6 +13,7 @@ import {
   getSupervisorSubordinates,
   setSupervisorSubordinates,
   setManagerSupervisors,
+  validateHierarchyTargets,
 } from '../../services/employee/employee.service.ts';
 
 // ---------- GET /api/admin/employees/supervisors ---------------------------
@@ -119,33 +120,13 @@ export const updateSubordinates = catchAsync(
         }
       }
 
-      if (subordinateIds.length > 0) {
-        const assignedEmps = await db
-          .select({ id: employees.id, locationId: employees.locationId })
-          .from(employees)
-          .where(inArray(employees.id, subordinateIds));
-
-        if (assignedEmps.length !== subordinateIds.length) {
-          throw new ApiError(
-            'One or more selected employees do not exist.',
-            400,
-            true,
-            '',
-            { code: 'EMPLOYEE_NOT_FOUND' },
-          );
-        }
-        for (const emp of assignedEmps) {
-          if (emp.locationId !== target.locationId) {
-            throw new ApiError(
-              'Cannot assign employees from a different location.',
-              400,
-              true,
-              '',
-              { code: 'CROSS_LOCATION_ASSIGNMENT_FORBIDDEN' },
-            );
-          }
-        }
-      }
+      await validateHierarchyTargets({
+        targetIds: subordinateIds,
+        allowedRoles: ['employee'],
+        locationId: target.locationId,
+        excludeEmployeeId: targetId,
+        fieldLabel: 'subordinates',
+      });
 
       const updatedSubordinates = await setSupervisorSubordinates(
         targetId,
@@ -174,37 +155,13 @@ export const updateSubordinates = catchAsync(
         );
       }
 
-      if (subordinateIds.length > 0) {
-        const assignedSups = await db
-          .select({
-            id: employees.id,
-            locationId: employees.locationId,
-            role: employees.role,
-          })
-          .from(employees)
-          .where(inArray(employees.id, subordinateIds));
-
-        if (assignedSups.length !== subordinateIds.length) {
-          throw new ApiError(
-            'One or more selected supervisors do not exist.',
-            400,
-            true,
-            '',
-            { code: 'SUPERVISOR_NOT_FOUND' },
-          );
-        }
-        for (const sup of assignedSups) {
-          if (sup.locationId !== target.locationId) {
-            throw new ApiError(
-              'Cannot assign supervisors from a different location.',
-              400,
-              true,
-              '',
-              { code: 'CROSS_LOCATION_ASSIGNMENT_FORBIDDEN' },
-            );
-          }
-        }
-      }
+      await validateHierarchyTargets({
+        targetIds: subordinateIds,
+        allowedRoles: ['supervisor'],
+        locationId: target.locationId,
+        excludeEmployeeId: targetId,
+        fieldLabel: 'supervisors',
+      });
 
       const updatedSupervisors = await setManagerSupervisors(
         targetId,

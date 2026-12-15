@@ -4,8 +4,13 @@ import ApiError from '../../shared/utils/ApiError.ts';
 import catchAsync from '../../shared/utils/catchAsync.ts';
 import { idParam } from '../../shared/validations/employees.schema.ts';
 import { db } from '../../db/client.ts';
-import { employees, session } from '../../db/index.ts';
-import { eq } from 'drizzle-orm';
+import {
+  employees,
+  session,
+  employeeSuperiors,
+  supervisorManagers,
+} from '../../db/index.ts';
+import { eq, and, ne, inArray } from 'drizzle-orm';
 import {
   sendInviteMagicLink,
   getActiveInviteUrl,
@@ -91,6 +96,90 @@ export const deactivate = catchAsync(
         },
       });
       return;
+    }
+
+    if (employee.role === 'supervisor' || employee.role === 'manager') {
+      const directSubs = await db
+        .select({ employeeId: employeeSuperiors.employeeId })
+        .from(employeeSuperiors)
+        .innerJoin(employees, eq(employees.id, employeeSuperiors.employeeId))
+        .where(
+          and(
+            eq(employeeSuperiors.superiorId, employee.id),
+            ne(employees.status, 'deactivated'),
+          ),
+        );
+
+      if (directSubs.length > 0) {
+        const subIds = directSubs.map((s) => s.employeeId);
+        const otherActiveSuperiors = await db
+          .select({ employeeId: employeeSuperiors.employeeId })
+          .from(employeeSuperiors)
+          .innerJoin(employees, eq(employees.id, employeeSuperiors.superiorId))
+          .where(
+            and(
+              inArray(employeeSuperiors.employeeId, subIds),
+              ne(employeeSuperiors.superiorId, employee.id),
+              eq(employees.status, 'active'),
+            ),
+          );
+        const coveredIds = new Set(
+          otherActiveSuperiors.map((r) => r.employeeId),
+        );
+        const orphanedCount = subIds.filter((id) => !coveredIds.has(id)).length;
+        if (orphanedCount > 0) {
+          throw new ApiError(
+            `Cannot deactivate this ${employee.role}: ${orphanedCount} employee(s) would be left with no active superior. Reassign them first.`,
+            409,
+            true,
+            '',
+            { code: 'ORPHANED_SUBORDINATES' },
+          );
+        }
+      }
+    }
+
+    if (employee.role === 'manager') {
+      const supervisedRows = await db
+        .select({ supervisorId: supervisorManagers.supervisorId })
+        .from(supervisorManagers)
+        .innerJoin(employees, eq(employees.id, supervisorManagers.supervisorId))
+        .where(
+          and(
+            eq(supervisorManagers.managerId, employee.id),
+            ne(employees.status, 'deactivated'),
+          ),
+        );
+
+      if (supervisedRows.length > 0) {
+        const supervisorIds = supervisedRows.map((row) => row.supervisorId);
+        const otherActiveManagers = await db
+          .select({ supervisorId: supervisorManagers.supervisorId })
+          .from(supervisorManagers)
+          .innerJoin(employees, eq(employees.id, supervisorManagers.managerId))
+          .where(
+            and(
+              inArray(supervisorManagers.supervisorId, supervisorIds),
+              ne(supervisorManagers.managerId, employee.id),
+              eq(employees.status, 'active'),
+            ),
+          );
+        const coveredSupervisorIds = new Set(
+          otherActiveManagers.map((row) => row.supervisorId),
+        );
+        const orphanedSupervisors = supervisorIds.filter(
+          (supervisorId) => !coveredSupervisorIds.has(supervisorId),
+        ).length;
+        if (orphanedSupervisors > 0) {
+          throw new ApiError(
+            `Cannot deactivate this manager: ${orphanedSupervisors} supervisor(s) would be left with no active manager. Reassign them first.`,
+            409,
+            true,
+            '',
+            { code: 'ORPHANED_SUBORDINATES' },
+          );
+        }
+      }
     }
 
     await db.transaction(async (tx) => {

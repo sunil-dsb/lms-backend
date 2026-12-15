@@ -65,7 +65,7 @@ export async function updateProcedure(
 
   const targetStatus = input.status ?? existing.status;
   if (targetStatus === 'published') {
-    assertCanPublish({
+    await assertCanPublish({
       titleEn: input.titleEn ?? existing.titleEn,
       titleEs: input.titleEs ?? existing.titleEs,
       purposeEn: input.purposeEn ?? existing.purposeEn,
