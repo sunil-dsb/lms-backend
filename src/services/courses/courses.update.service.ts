@@ -18,7 +18,7 @@ import {
   trainingCourseRevisionHistory,
   trainingChapters,
   quiz,
-  employeeSupervisors,
+  employeeSuperiors,
   type AuditChanges,
   type UpdateCourseInput,
 } from '../../db/index.ts';
@@ -428,12 +428,12 @@ export async function updateCourse(
             inArray(
               employees.id,
               db
-                .select({ supervisorId: employeeSupervisors.supervisorId })
-                .from(employeeSupervisors)
+                .select({ supervisorId: employeeSuperiors.superiorId })
+                .from(employeeSuperiors)
                 .innerJoin(
                   trainingCourseAssignments,
                   eq(
-                    employeeSupervisors.employeeId,
+                    employeeSuperiors.employeeId,
                     trainingCourseAssignments.employeeId,
                   ),
                 )

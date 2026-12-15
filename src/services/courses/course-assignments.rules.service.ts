@@ -3,7 +3,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
-  employeeSupervisors,
+  employeeSuperiors,
   trainingChapters,
   trainingCourseAssignmentRules,
   trainingCourseAssignments,
@@ -166,9 +166,9 @@ export async function applyFutureHireCourseRules(
   if (rules.length === 0) return;
 
   const supRows = await db
-    .select({ supervisorId: employeeSupervisors.supervisorId })
-    .from(employeeSupervisors)
-    .where(eq(employeeSupervisors.employeeId, employeeId));
+    .select({ supervisorId: employeeSuperiors.superiorId })
+    .from(employeeSuperiors)
+    .where(eq(employeeSuperiors.employeeId, employeeId));
   const empSupervisorIds = new Set(supRows.map((s) => s.supervisorId));
   const empJobIds = new Set(emp.jobIds ?? []);
   const empStationIds = new Set(emp.stationIds ?? []);

@@ -16,7 +16,7 @@ import { trainingCourses } from '../db/schema/training-courses.schema.ts';
 import { procedures } from '../db/schema/procedures.schema.ts';
 import {
   employees,
-  employeeSupervisors,
+  employeeSuperiors,
   supervisorManagers,
 } from '../db/schema/employees.schema.ts';
 import { user } from '../db/schema/auth.schema.ts';
@@ -142,12 +142,9 @@ export async function runDueAndOverdueNotifications(): Promise<void> {
     if (daysOverdue === 1) {
       const supRows = await db
         .select({ userId: employees.userId })
-        .from(employeeSupervisors)
-        .innerJoin(
-          employees,
-          eq(employeeSupervisors.supervisorId, employees.id),
-        )
-        .where(eq(employeeSupervisors.employeeId, row.employeeId));
+        .from(employeeSuperiors)
+        .innerJoin(employees, eq(employeeSuperiors.superiorId, employees.id))
+        .where(eq(employeeSuperiors.employeeId, row.employeeId));
 
       const supUserIds = supRows
         .map((s) => s.userId)
@@ -176,25 +173,56 @@ export async function runDueAndOverdueNotifications(): Promise<void> {
       }
     }
 
-    // +3d -> Manager (via employee's supervisors -> supervisorManagers)
+    // +3d -> Manager (direct manager in employeeSuperiors, or via supervisor -> supervisorManagers)
     if (daysOverdue === 3) {
-      const supIdsRows = await db
-        .select({ supervisorId: employeeSupervisors.supervisorId })
-        .from(employeeSupervisors)
-        .where(eq(employeeSupervisors.employeeId, row.employeeId));
+      const superiorRows = await db
+        .select({
+          id: employees.id,
+          role: employees.role,
+          userId: employees.userId,
+        })
+        .from(employeeSuperiors)
+        .innerJoin(employees, eq(employeeSuperiors.superiorId, employees.id))
+        .where(eq(employeeSuperiors.employeeId, row.employeeId));
 
-      const supIds = supIdsRows.map((s) => s.supervisorId);
-      // If the overdue user is a supervisor themselves, look up their manager directly
-      const targetSupIds = supIds.length > 0 ? supIds : [row.employeeId];
-      const mgrRows = await db
-        .select({ userId: employees.userId })
-        .from(supervisorManagers)
-        .innerJoin(employees, eq(supervisorManagers.managerId, employees.id))
-        .where(inArray(supervisorManagers.supervisorId, targetSupIds));
-
-      const mgrUserIds = mgrRows
-        .map((m) => m.userId)
+      const directMgrUserIds = superiorRows
+        .filter((s) => s.role === 'manager')
+        .map((s) => s.userId)
         .filter((id): id is string => Boolean(id));
+
+      const supIds = superiorRows
+        .filter((s) => s.role === 'supervisor')
+        .map((s) => s.id);
+
+      // If the overdue user has no supervisors in employeeSuperiors and no direct managers,
+      // they may be a supervisor themselves — look up their manager directly.
+      const targetSupIds =
+        supIds.length > 0
+          ? supIds
+          : directMgrUserIds.length === 0
+            ? [row.employeeId]
+            : [];
+
+      const mgrRows =
+        targetSupIds.length > 0
+          ? await db
+              .select({ userId: employees.userId })
+              .from(supervisorManagers)
+              .innerJoin(
+                employees,
+                eq(supervisorManagers.managerId, employees.id),
+              )
+              .where(inArray(supervisorManagers.supervisorId, targetSupIds))
+          : [];
+
+      const mgrUserIds = Array.from(
+        new Set([
+          ...directMgrUserIds,
+          ...mgrRows
+            .map((m) => m.userId)
+            .filter((id): id is string => Boolean(id)),
+        ]),
+      );
 
       if (mgrUserIds.length > 0) {
         await notificationsService.notifyMany(
