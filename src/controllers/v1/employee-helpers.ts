@@ -1,4 +1,4 @@
-import { inArray, eq, and } from 'drizzle-orm';
+import { inArray, eq, and, ne } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
@@ -160,6 +160,73 @@ export async function buildEmployeeResponse(
       : Promise.resolve([]),
   ]);
 
+  // Team rows in the employee detail Team tab need real station labels and
+  // (for managers) the number of employees each supervisor oversees.
+  const teamMemberIds = Array.from(
+    new Set([
+      ...directSubordinates.map((member) => member.id),
+      ...directEmployeeRows.map((member) => member.id),
+    ]),
+  );
+  const stationNamesById = new Map<string, string[]>();
+  const employeeCountById = new Map<string, number>();
+
+  if (teamMemberIds.length > 0) {
+    const memberRows = await db
+      .select({ id: employees.id, stationIds: employees.stationIds })
+      .from(employees)
+      .where(inArray(employees.id, teamMemberIds));
+    const memberStationIds = Array.from(
+      new Set(memberRows.flatMap((row) => row.stationIds ?? [])),
+    );
+    const [teamStationRows, reportRows] = await Promise.all([
+      memberStationIds.length > 0
+        ? db
+            .select({ id: stations.id, name: stations.name })
+            .from(stations)
+            .where(inArray(stations.id, memberStationIds))
+        : Promise.resolve([]),
+      db
+        .select({ superiorId: employeeSuperiors.superiorId })
+        .from(employeeSuperiors)
+        .innerJoin(employees, eq(employees.id, employeeSuperiors.employeeId))
+        .where(
+          and(
+            inArray(employeeSuperiors.superiorId, teamMemberIds),
+            eq(employees.role, 'employee'),
+            ne(employees.status, 'deactivated'),
+          ),
+        ),
+    ]);
+    const teamStationNameMap = new Map(
+      teamStationRows.map((row) => [row.id, row.name]),
+    );
+    for (const row of memberRows) {
+      stationNamesById.set(
+        row.id,
+        (row.stationIds ?? [])
+          .map((stationId) => teamStationNameMap.get(stationId))
+          .filter((name): name is string => Boolean(name)),
+      );
+    }
+    for (const row of reportRows) {
+      employeeCountById.set(
+        row.superiorId,
+        (employeeCountById.get(row.superiorId) ?? 0) + 1,
+      );
+    }
+  }
+
+  const subordinatesWithMeta = directSubordinates.map((row) => ({
+    ...row,
+    stationNames: stationNamesById.get(row.id) ?? [],
+    employeeCount: employeeCountById.get(row.id) ?? 0,
+  }));
+  const directEmployeesWithMeta = directEmployeeRows.map((row) => ({
+    ...row,
+    stationNames: stationNamesById.get(row.id) ?? [],
+  }));
+
   const resolvedJobs = (employee.jobIds || [])
     .map((id) => jobMap.get(id))
     .filter((j): j is { id: string; name: string } => Boolean(j));
@@ -192,9 +259,9 @@ export async function buildEmployeeResponse(
     supervisorIds: directSupervisors.map((s) => s.id),
     managers: directManagers,
     managerIds: directManagers.map((m) => m.id),
-    subordinates: directSubordinates,
+    subordinates: subordinatesWithMeta,
     subordinateIds: directSubordinates.map((s) => s.id),
-    directEmployees: directEmployeeRows,
+    directEmployees: directEmployeesWithMeta,
     directEmployeeIds: directEmployeeRows.map((e) => e.id),
   };
 }

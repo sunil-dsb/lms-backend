@@ -449,6 +449,55 @@ export async function setSupervisorSubordinates(
       .from(employeeSuperiors)
       .where(eq(employeeSuperiors.superiorId, supervisorId));
     const previousSet = new Set(previous.map((row) => row.employeeId));
+    const uniqueEmployeeIds = Array.from(new Set(employeeIds)).filter(
+      (id) => id !== supervisorId,
+    );
+    const nextEmployeeSet = new Set(uniqueEmployeeIds);
+    const removedEmployeeIds = previous
+      .map((row) => row.employeeId)
+      .filter((id) => id !== supervisorId && !nextEmployeeSet.has(id));
+
+    // Never leave an active employee without any active superior.
+    if (removedEmployeeIds.length > 0) {
+      const activeRemovedEmployees = await tx
+        .select({ id: employees.id })
+        .from(employees)
+        .where(
+          and(
+            inArray(employees.id, removedEmployeeIds),
+            ne(employees.status, 'deactivated'),
+          ),
+        );
+      if (activeRemovedEmployees.length > 0) {
+        const activeRemovedIds = activeRemovedEmployees.map((row) => row.id);
+        const otherActiveSuperiors = await tx
+          .select({ employeeId: employeeSuperiors.employeeId })
+          .from(employeeSuperiors)
+          .innerJoin(employees, eq(employees.id, employeeSuperiors.superiorId))
+          .where(
+            and(
+              inArray(employeeSuperiors.employeeId, activeRemovedIds),
+              ne(employeeSuperiors.superiorId, supervisorId),
+              eq(employees.status, 'active'),
+            ),
+          );
+        const coveredEmployeeIds = new Set(
+          otherActiveSuperiors.map((row) => row.employeeId),
+        );
+        const orphanedCount = activeRemovedIds.filter(
+          (id) => !coveredEmployeeIds.has(id),
+        ).length;
+        if (orphanedCount > 0) {
+          throw new ApiError(
+            `Cannot remove ${orphanedCount} employee(s) from this supervisor because they would be left with no active superior. Reassign them first.`,
+            409,
+            true,
+            '',
+            { code: 'ORPHANED_SUBORDINATES' },
+          );
+        }
+      }
+    }
 
     // 1. Remove existing employee-supervisor links for this supervisor
     await tx
@@ -456,9 +505,6 @@ export async function setSupervisorSubordinates(
       .where(eq(employeeSuperiors.superiorId, supervisorId));
 
     // 2. If new employees provided, insert them
-    const uniqueEmployeeIds = Array.from(new Set(employeeIds)).filter(
-      (id) => id !== supervisorId,
-    );
     if (uniqueEmployeeIds.length > 0) {
       await tx.insert(employeeSuperiors).values(
         uniqueEmployeeIds.map((employeeId) => ({
@@ -499,6 +545,55 @@ export async function setManagerSupervisors(
       .from(supervisorManagers)
       .where(eq(supervisorManagers.managerId, managerId));
     const previousSet = new Set(previous.map((row) => row.supervisorId));
+    const uniqueSupervisorIds = Array.from(new Set(supervisorIds)).filter(
+      (id) => id !== managerId,
+    );
+    const nextSupervisorSet = new Set(uniqueSupervisorIds);
+    const removedSupervisorIds = previous
+      .map((row) => row.supervisorId)
+      .filter((id) => id !== managerId && !nextSupervisorSet.has(id));
+
+    // Never leave an active supervisor without any active manager.
+    if (removedSupervisorIds.length > 0) {
+      const activeRemovedSupervisors = await tx
+        .select({ id: employees.id })
+        .from(employees)
+        .where(
+          and(
+            inArray(employees.id, removedSupervisorIds),
+            ne(employees.status, 'deactivated'),
+          ),
+        );
+      if (activeRemovedSupervisors.length > 0) {
+        const activeRemovedIds = activeRemovedSupervisors.map((row) => row.id);
+        const otherActiveManagers = await tx
+          .select({ supervisorId: supervisorManagers.supervisorId })
+          .from(supervisorManagers)
+          .innerJoin(employees, eq(employees.id, supervisorManagers.managerId))
+          .where(
+            and(
+              inArray(supervisorManagers.supervisorId, activeRemovedIds),
+              ne(supervisorManagers.managerId, managerId),
+              eq(employees.status, 'active'),
+            ),
+          );
+        const coveredSupervisorIds = new Set(
+          otherActiveManagers.map((row) => row.supervisorId),
+        );
+        const orphanedCount = activeRemovedIds.filter(
+          (id) => !coveredSupervisorIds.has(id),
+        ).length;
+        if (orphanedCount > 0) {
+          throw new ApiError(
+            `Cannot remove ${orphanedCount} supervisor(s) from this manager because they would be left with no active manager. Reassign them first.`,
+            409,
+            true,
+            '',
+            { code: 'ORPHANED_SUBORDINATES' },
+          );
+        }
+      }
+    }
 
     // 1. Remove existing supervisor-manager links for this manager
     await tx
@@ -506,9 +601,6 @@ export async function setManagerSupervisors(
       .where(eq(supervisorManagers.managerId, managerId));
 
     // 2. If new supervisors provided, insert them
-    const uniqueSupervisorIds = Array.from(new Set(supervisorIds)).filter(
-      (id) => id !== managerId,
-    );
     if (uniqueSupervisorIds.length > 0) {
       await tx.insert(supervisorManagers).values(
         uniqueSupervisorIds.map((supervisorId) => ({
