@@ -15,6 +15,7 @@ export function normalizeName(name: string): string {
 // ============================================================================
 import { sendEmail } from '../../shared/utils/EmailClient.ts';
 import { addedToTeamTemplate } from '../../templates/emails/auth/added-to-team.template.ts';
+import { logger } from '../../config/logger.ts';
 // ============================================================================
 
 /**
@@ -30,23 +31,45 @@ export async function sendInviteMagicLink(input: {
   name?: string;
 }): Promise<string> {
   const frontendUrl = config.frontendBaseUrl.replace(/\/+$/, '');
-  await auth.api.signInMagicLink({
-    body: {
-      email: input.email,
-      name: input.name,
-      newUserCallbackURL: `${frontendUrl}/${input.languagePref}/set-password`,
-      callbackURL: `${frontendUrl}/${input.languagePref}/set-password`,
-    },
-    headers: new Headers({ 'Content-Type': 'application/json' }),
-  });
+  logger.info(
+    { email: input.email, name: input.name, languagePref: input.languagePref },
+    '[INVITE] generating magic link',
+  );
+  try {
+    await auth.api.signInMagicLink({
+      body: {
+        email: input.email,
+        name: input.name,
+        newUserCallbackURL: `${frontendUrl}/${input.languagePref}/set-password`,
+        callbackURL: `${frontendUrl}/${input.languagePref}/set-password`,
+      },
+      headers: new Headers({ 'Content-Type': 'application/json' }),
+    });
+  } catch (error) {
+    logger.error(
+      { email: input.email, err: error },
+      '[INVITE] magic link generation failed',
+    );
+    throw error;
+  }
 
   const uglyUrl = magicLinkUrls.get(input.email) || '';
   magicLinkUrls.delete(input.email);
 
-  if (!uglyUrl) return '';
+  if (!uglyUrl) {
+    logger.error(
+      { email: input.email },
+      '[INVITE] magic link URL missing after generation — email not sent',
+    );
+    return '';
+  }
 
   const parsed = new URL(uglyUrl);
   const token = parsed.searchParams.get('token');
+  logger.info(
+    { email: input.email, hasToken: Boolean(token) },
+    '[INVITE] magic link generated',
+  );
 
   const inviteUrl = `${frontendUrl}/${input.languagePref}/invite/token?token=${token}`;
 
@@ -64,16 +87,29 @@ export async function sendInviteMagicLink(input: {
       text: `You're on the team! Open Baysics: ${inviteUrl}`,
     });
     if (!emailRes.ok) {
-      console.error(
-        `[INVITE EMAIL] Failed to send to ${input.email}: ${emailRes.error ?? 'Unknown error'}`,
+      logger.error(
+        {
+          email: input.email,
+          provider: 'hostinger-smtp',
+          error: emailRes.error ?? 'Unknown error',
+        },
+        '[INVITE] email delivery failed',
       );
     } else {
-      console.log(
-        `[INVITE EMAIL] Sent successfully to ${input.email} (messageId: ${emailRes.messageId ?? 'n/a'})`,
+      logger.info(
+        {
+          email: input.email,
+          provider: 'hostinger-smtp',
+          messageId: emailRes.messageId ?? 'n/a',
+        },
+        '[INVITE] email sent successfully',
       );
     }
   } catch (error) {
-    console.error(`[INVITE EMAIL] Failed to send to ${input.email}:`, error);
+    logger.error(
+      { email: input.email, provider: 'hostinger-smtp', err: error },
+      '[INVITE] email send threw an error',
+    );
     throw error;
   }
 

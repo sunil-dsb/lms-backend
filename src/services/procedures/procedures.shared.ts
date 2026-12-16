@@ -48,6 +48,9 @@ export interface PublicProcedure {
   stationIds: string[] | null;
   quizId: string | null;
   procedureImage: string | null;
+  /** First image in the procedure body, derived server-side so list responses
+   *  (which omit the heavy body payload) can still render cards with covers. */
+  coverImage: string | null;
   assignUsers?: AssignedUserSummary[] | string[] | null;
   isDirectlyAssigned?: boolean;
   isPromo: boolean;
@@ -94,6 +97,41 @@ export function parseStoredBody(raw: unknown, where: string): ProcedureBody {
   return { blocks: [] };
 }
 
+/** First image in a stored body: an image block wins, then the first photo on
+ *  a recipe/method step. Mirrors the card cover priority on the frontend. */
+function firstImageInBlocks(raw: unknown): string | null {
+  const blocks = (raw as { blocks?: unknown } | null | undefined)?.blocks;
+  if (!Array.isArray(blocks)) return null;
+  for (const block of blocks) {
+    if (
+      block &&
+      typeof block === 'object' &&
+      (block as { kind?: unknown }).kind === 'image'
+    ) {
+      const src = (block as { src?: unknown }).src;
+      if (typeof src === 'string' && src.length > 0) return src;
+    }
+  }
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') continue;
+    const b = block as { kind?: unknown; steps?: unknown };
+    if ((b.kind !== 'recipe' && b.kind !== 'method') || !Array.isArray(b.steps))
+      continue;
+    for (const step of b.steps) {
+      if (!step || typeof step !== 'object') continue;
+      const s = step as { imageSrc?: unknown; images?: unknown };
+      if (typeof s.imageSrc === 'string' && s.imageSrc.length > 0)
+        return s.imageSrc;
+      if (Array.isArray(s.images)) {
+        const img = s.images[0] as { src?: unknown } | undefined;
+        if (img && typeof img.src === 'string' && img.src.length > 0)
+          return img.src;
+      }
+    }
+  }
+  return null;
+}
+
 // Drizzle's leftJoin selects return one row per procedure with the joined
 // subcategory (or null). publicProcedure takes that row shape directly.
 export function publicProcedure(
@@ -115,6 +153,8 @@ export function publicProcedure(
     stationIds: p.stationIds,
     quizId: p.quizId,
     procedureImage: p.procedureImage,
+    coverImage:
+      firstImageInBlocks(p.blocksEn) ?? firstImageInBlocks(p.blocksEs),
     assignUsers: p.assignUsers,
     isPromo: p.isPromo ?? false,
     promoExpiresAt: p.promoExpiresAt ? p.promoExpiresAt.toISOString() : null,
