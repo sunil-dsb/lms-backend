@@ -40,7 +40,7 @@ development.env
 
 # Terraform plans
 *.tfplan
-
+ 
 # Terraform variable files (may contain secrets)
 *.tfvars
 *.tfvars.json
