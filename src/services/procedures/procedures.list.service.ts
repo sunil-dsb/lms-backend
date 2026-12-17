@@ -41,11 +41,9 @@ export async function listProcedures(
     scope?: string | undefined;
     subcategoryIds?: string[] | undefined;
     categoryIds?: string[] | undefined;
-    categoryType?: string | undefined;
     search?: string | undefined;
     includeBody?: boolean | undefined;
     employeeId?: string | undefined;
-    showInListing?: boolean | undefined;
   } = {},
   page: number = 1,
   limit: number = 10,
@@ -79,12 +77,9 @@ export async function listProcedures(
     conditions.push(eq(procedures.isPromo, false));
   }
 
-  let completedCourseMatchForListing: SQL | undefined;
-
   if (filter.assignedEmployeeId) {
     const empId = filter.assignedEmployeeId;
     const hasStations = filter.stationIds && filter.stationIds.length > 0;
-    const userMatch = sql`coalesce(${procedures.assignUsers}, ARRAY[]::uuid[]) && ARRAY[${empId}::uuid]`;
     const stationMatch = hasStations
       ? sql`coalesce(${procedures.stationIds}, ARRAY[]::uuid[]) && ARRAY[${sql.join(
           filter.stationIds!.map((id) => sql`${id}::uuid`),
@@ -92,53 +87,64 @@ export async function listProcedures(
         )}]`
       : undefined;
 
-    if (filter.scope === 'mine') {
-      conditions.push(userMatch);
-    } else if (filter.scope === 'promos') {
+    if (filter.scope === 'promos') {
       // Active promo dishes are visible kitchen-wide for all staff
       conditions.push(sql`${procedures.isPromo} = true`);
     } else {
-      // Employees can see procedures assigned to them or their stations,
-      // as well as procedures referenced by completed assigned courses
-      // (even if the procedure's stations don't match the employee's stations).
+      // Visibility is controlled per procedure:
+      //  - General (no stationIds) → visible to every employee, no course gate.
+      //  - Station-specific → only employees whose stations overlap, and once
+      //    the procedure is linked to a course, only after completing that
+      //    course. If it has no linked course yet, station match is enough.
+      //  - Promo dishes remain visible kitchen-wide.
+      //  - Explicit assignUsers never grant visibility.
+      const linkedChapterCondition = sql`(
+        tc.procedure_id = ${procedures.id}
+        OR (
+          ${procedures.rootProcedureId} IS NOT NULL
+          AND tc.procedure_id = ${procedures.rootProcedureId}
+        )
+        OR EXISTS (
+          SELECT 1 FROM jsonb_array_elements(tc.blocks) AS blk
+          WHERE blk->>'kind' = 'linked_procedures'
+            AND (
+              blk->'procedureIds' @> jsonb_build_array(${procedures.id}::text)
+              OR (${procedures.rootProcedureId} IS NOT NULL AND blk->'procedureIds' @> jsonb_build_array(${procedures.rootProcedureId}::text))
+            )
+        )
+      )`;
+      const rootMatch = sql`(${procedures.rootProcedureId} IS NULL OR ${procedures.id} = ${procedures.rootProcedureId})`;
       const completedCourseProcedureMatch = sql`EXISTS (
         SELECT 1 FROM training_chapters tc
         JOIN training_course_assignments tca ON tca.course_id = tc.course_id
         WHERE tca.employee_id = ${empId}::uuid
           AND tca.course_completed_at IS NOT NULL
-          AND (
-            tc.procedure_id = ${procedures.id}
-            OR (
-              ${procedures.rootProcedureId} IS NOT NULL
-              AND tc.procedure_id = ${procedures.rootProcedureId}
-            )
-            OR EXISTS (
-              SELECT 1 FROM jsonb_array_elements(tc.blocks) AS blk
-              WHERE blk->>'kind' = 'linked_procedures'
-                AND (
-                  blk->'procedureIds' @> jsonb_build_array(${procedures.id}::text)
-                  OR (${procedures.rootProcedureId} IS NOT NULL AND blk->'procedureIds' @> jsonb_build_array(${procedures.rootProcedureId}::text))
-                )
-            )
-          )
-          AND (${procedures.rootProcedureId} IS NULL OR ${procedures.id} = ${procedures.rootProcedureId})
+          AND ${linkedChapterCondition}
+          AND ${rootMatch}
       )`;
-      completedCourseMatchForListing = completedCourseProcedureMatch;
+      const hasLinkedCourse = sql`EXISTS (
+        SELECT 1 FROM training_chapters tc
+        WHERE ${linkedChapterCondition}
+          AND ${rootMatch}
+      )`;
+
       const visibilityMatches: SQL[] = [
-        userMatch,
-        completedCourseProcedureMatch,
+        sql`${procedures.isPromo} = true`,
+        sql`${procedures.isPromo} = false AND coalesce(array_length(${procedures.stationIds}, 1), 0) = 0`,
       ];
-      // Active published promo dishes are featured kitchen-wide for staff
-      visibilityMatches.push(sql`${procedures.isPromo} = true`);
       if (stationMatch) {
-        // Non-promo rows: station overlap
         visibilityMatches.push(
-          sql`${procedures.isPromo} = false AND ${stationMatch}`,
+          sql`${procedures.isPromo} = false AND ${stationMatch} AND (NOT ${hasLinkedCourse} OR ${completedCourseProcedureMatch})`,
         );
       }
-      const kitchenWideMatch = sql`${procedures.isPromo} = false AND coalesce(array_length(${procedures.stationIds}, 1), 0) = 0`;
-      visibilityMatches.push(kitchenWideMatch);
 
+      // "Assigned to me" is the intersection of direct assignment and normal
+      // visibility. It never broadens access; station/course rules still apply.
+      if (filter.scope === 'mine') {
+        conditions.push(
+          sql`coalesce(${procedures.assignUsers}, ARRAY[]::uuid[]) && ARRAY[${empId}::uuid]`,
+        );
+      }
       conditions.push(or(...visibilityMatches)!);
     }
   } else if (filter.stationIds && filter.stationIds.length > 0) {
@@ -158,12 +164,6 @@ export async function listProcedures(
     conditions.push(inArray(subcategories.categoryId, filter.categoryIds));
   }
 
-  if (filter.categoryType && filter.categoryType.trim().length > 0) {
-    conditions.push(
-      sql`lower(${categories.categoryType}) = lower(${filter.categoryType.trim()})`,
-    );
-  }
-
   if (filter.search) {
     conditions.push(
       or(
@@ -173,49 +173,26 @@ export async function listProcedures(
     );
   }
 
-  // Hide procedures with showInListing=false from employee directory listings,
-  // unless the procedure is linked to a course the employee has completed.
-  // Kitchen-wide procedures (no stationIds) are always visible regardless of showInListing.
-  if (Boolean(filter.assignedEmployeeId) || filter.showInListing === true) {
-    const kitchenWide = sql`coalesce(array_length(${procedures.stationIds}, 1), 0) = 0`;
-    if (completedCourseMatchForListing) {
-      conditions.push(
-        or(
-          eq(procedures.showInListing, true),
-          completedCourseMatchForListing,
-          kitchenWide,
-        )!,
-      );
-    } else {
-      conditions.push(or(eq(procedures.showInListing, true), kitchenWide)!);
-    }
-  }
-
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
   const offset = (page - 1) * limit;
 
   const needsCategoryJoin = Boolean(
-    (filter.categoryIds && filter.categoryIds.length > 0) ||
-    (filter.categoryType && filter.categoryType.trim().length > 0),
+    filter.categoryIds && filter.categoryIds.length > 0,
   );
 
-  const baseQuery = db
-    .select({ proc: procedures, subcategory: subcategories })
+  const rows = await db
+    .select({
+      proc: procedures,
+      subcategory: subcategories,
+      category: categories,
+    })
     .from(procedures)
-    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId));
-
-  const rows = needsCategoryJoin
-    ? await baseQuery
-        .leftJoin(categories, eq(categories.id, subcategories.categoryId))
-        .where(whereClause)
-        .orderBy(desc(procedures.updatedAt))
-        .limit(limit)
-        .offset(offset)
-    : await baseQuery
-        .where(whereClause)
-        .orderBy(desc(procedures.updatedAt))
-        .limit(limit)
-        .offset(offset);
+    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
+    .leftJoin(categories, eq(categories.id, subcategories.categoryId))
+    .where(whereClause)
+    .orderBy(desc(procedures.updatedAt))
+    .limit(limit)
+    .offset(offset);
 
   const baseCountQuery = db
     .select({ total: count() })
@@ -250,7 +227,7 @@ export async function listProcedures(
 
   const mapped = rows.map((row) => {
     const pub = publicProcedure(
-      { ...row.proc, subcategory: row.subcategory },
+      { ...row.proc, subcategory: row.subcategory, category: row.category },
       { includeBody: filter.includeBody ?? false },
     );
 

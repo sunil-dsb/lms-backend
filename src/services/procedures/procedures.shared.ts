@@ -1,7 +1,7 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import crypto from 'node:crypto';
 import * as notificationsService from '../v1/notifications.service.ts';
-import { SQL, and, eq, inArray, sql, or } from 'drizzle-orm';
+import { SQL, and, eq, inArray, sql } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
 import {
@@ -29,12 +29,20 @@ import {
 // Wire shape returned by the API. Same fields as the row, with Date
 // serialised to ISO and the JSON bodies parsed back to objects so the
 // frontend can render without a second JSON.parse. category is the joined
-// Category row â€” null when the procedure has no category (the row's
+// Category row — null when the procedure has no category (the row's
 // category_id is null) or when the category was archived after this
 // procedure was created (FK SET NULL).
 export interface AssignedUserSummary {
   id: string;
   name: string;
+}
+
+export interface PublicCategory {
+  id: string;
+  nameEn: string;
+  nameEs: string;
+  icon: string | null;
+  categoryIcon: string | null;
 }
 
 export interface PublicProcedure {
@@ -45,6 +53,7 @@ export interface PublicProcedure {
   purposeEn: string;
   purposeEs: string;
   subcategory: PublicSubcategory | null;
+  category?: PublicCategory | null;
   stationIds: string[] | null;
   quizId: string | null;
   procedureImage: string | null;
@@ -76,7 +85,7 @@ export interface PublicProcedure {
 }
 
 /** Parse stored JSON bodies back to the API shape. Fall back to an empty
- *  block list when the stored data doesn't validate â€” a single malformed row
+ *  block list when the stored data doesn't validate — a single malformed row
  *  shouldn't 400 the whole list endpoint. Bad shape is logged with the row id
  *  and the first Zod issue so the offending record can be repaired. */
 export function parseStoredBody(raw: unknown, where: string): ProcedureBody {
@@ -137,6 +146,7 @@ function firstImageInBlocks(raw: unknown): string | null {
 export function publicProcedure(
   row: Readonly<typeof procedures.$inferSelect> & {
     subcategory: typeof subcategories.$inferSelect | null;
+    category?: typeof categories.$inferSelect | null | undefined;
     stations?: { id: string; name: string }[] | undefined;
   },
   options: { includeBody?: boolean } = { includeBody: true },
@@ -150,6 +160,17 @@ export function publicProcedure(
     purposeEn: p.purposeEn,
     purposeEs: p.purposeEs,
     subcategory: p.subcategory ? publicSubcategory(p.subcategory) : null,
+    ...(p.category
+      ? {
+          category: {
+            id: p.category.id,
+            nameEn: p.category.nameEn,
+            nameEs: p.category.nameEs,
+            icon: p.category.categoryIcon ?? null,
+            categoryIcon: p.category.categoryIcon ?? null,
+          },
+        }
+      : {}),
     stationIds: p.stationIds,
     quizId: p.quizId,
     procedureImage: p.procedureImage,
@@ -214,7 +235,7 @@ export function slugify(input: string): string {
     .slice(0, 80);
 }
 
-// Append `-2`, `-3`, â€¦ on collision. Stops at 999 â€” past that we tack a
+// Append `-2`, `-3`, … on collision. Stops at 999 — past that we tack a
 // short uuid suffix so we never loop forever.
 export async function generateUniqueSlug(base: string): Promise<string> {
   const seed = base.length > 0 ? base : 'untitled';
@@ -277,17 +298,16 @@ export async function assertValidAssignedEmployees(
 /**
  * Employees who can actually see a procedure, so a notification never lands
  * on someone who cannot open it:
- *  - a General/kitchen-wide procedure (no stations) â†’ every active employee;
- *  - a station-scoped procedure â†’ active employees at those stations;
- *  - plus anyone explicitly assigned to it.
+ *  - a General/kitchen-wide procedure (no stations) → every active employee;
+ *  - a station-scoped procedure → active employees at those stations.
+ * Explicit assignUsers no longer grant access (assignment is disabled for now).
  * Deduped. Supervisors/managers receive it only when they meet one of the
- * above (they see procedures through the same station/assignment rules).
+ * above (they see procedures through the same station rules).
  */
 export async function resolveProcedureNotificationUserIds(
-  assignUsers: string[] | null | undefined,
+  _assignUsers: string[] | null | undefined,
   stationIds: string[] | null | undefined,
 ): Promise<string[]> {
-  const assigneeIds = assignUsers ?? [];
   const stationIdsArr = stationIds ?? [];
 
   // General procedure: visible kitchen-wide to every active employee.
@@ -299,20 +319,18 @@ export async function resolveProcedureNotificationUserIds(
     return rows.map((r) => r.userId).filter((id): id is string => Boolean(id));
   }
 
-  const matches: SQL[] = [
-    sql`${employees.stationIds} && ARRAY[${sql.join(
-      stationIdsArr.map((sid) => sql`${sid}::uuid`),
-      sql`, `,
-    )}]`,
-  ];
-  if (assigneeIds.length > 0) {
-    matches.push(inArray(employees.id, assigneeIds));
-  }
-
   const rows = await db
     .select({ userId: employees.userId })
     .from(employees)
-    .where(and(eq(employees.status, 'active'), or(...matches)!));
+    .where(
+      and(
+        eq(employees.status, 'active'),
+        sql`${employees.stationIds} && ARRAY[${sql.join(
+          stationIdsArr.map((sid) => sql`${sid}::uuid`),
+          sql`, `,
+        )}]`,
+      ),
+    );
 
   return Array.from(
     new Set(
@@ -406,20 +424,8 @@ async function resolveSupervisorOversightUserIds(
   // but filter for supervisor/manager roles
   const supervisorIds = new Set<string>();
 
-  // 1. Explicitly assigned supervisors/managers
-  if (assigneeIds.length > 0) {
-    const assignedSupRows = await db
-      .select({ userId: employees.userId })
-      .from(employees)
-      .where(
-        and(
-          inArray(employees.id, assigneeIds),
-          inArray(employees.role, ['supervisor', 'manager']),
-          eq(employees.status, 'active'),
-        ),
-      );
-    assignedSupRows.forEach((r) => r.userId && supervisorIds.add(r.userId));
-  }
+  // 1. Explicitly assigned supervisors/managers: disabled while assignment is
+  //    blocked, so assignUsers no longer grants oversight access.
 
   // 2. Station-matched supervisors/managers
   if (stationIdsArr.length > 0) {
@@ -494,7 +500,6 @@ export function announcePromoIfActivated(params: {
   promoStartsAt: Date | null | undefined;
   promoExpiresAt: Date | null | undefined;
   promoAudience: 'station' | 'everyone' | null | undefined;
-  assignUsers: string[] | null | undefined;
   stationIds: string[] | null | undefined;
   wasPromo: boolean;
 }): void {
@@ -516,7 +521,6 @@ export function announcePromoIfActivated(params: {
       titleEn: params.titleEn,
       slug: params.slug,
       promoAudience: params.promoAudience,
-      assignUsers: params.assignUsers,
       stationIds: params.stationIds,
     })
     .catch((err) => {
@@ -581,6 +585,7 @@ export async function assertCanPublish(procedure: {
   purposeEs?: string | null | undefined;
   subcategoryId?: string | null | undefined;
   stationIds?: string[] | null | undefined;
+  isGeneral?: boolean | undefined;
   blocksEn?: unknown;
   blocksEs?: unknown;
 }): Promise<void> {
@@ -622,25 +627,19 @@ export async function assertCanPublish(procedure: {
     );
   }
 
-  if (!procedure.stationIds || procedure.stationIds.length === 0) {
-    const [sub] = await db
-      .select({ nameEn: categories.nameEn })
-      .from(subcategories)
-      .innerJoin(categories, eq(categories.id, subcategories.categoryId))
-      .where(eq(subcategories.id, procedure.subcategoryId))
-      .limit(1);
-    const isGeneral =
-      sub?.nameEn?.toLowerCase() === 'general' ||
-      sub?.nameEn?.toLowerCase() === 'onboarding';
-    if (!isGeneral) {
-      throw Object.assign(
-        new ApiError(
-          'At least one station is required to publish a procedure.',
-          400,
-        ),
-        { errorCode: 'STATIONS_REQUIRED' },
-      );
-    }
+  // Scope is controlled per procedure: general procedures need no station;
+  // station-specific procedures require at least one station.
+  if (
+    !procedure.isGeneral &&
+    (!procedure.stationIds || procedure.stationIds.length === 0)
+  ) {
+    throw Object.assign(
+      new ApiError(
+        'At least one station is required to publish a station-specific procedure.',
+        400,
+      ),
+      { errorCode: 'STATIONS_REQUIRED' },
+    );
   }
 
   const enBlocks = extractBlocks(procedure.blocksEn);

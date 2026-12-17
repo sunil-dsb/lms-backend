@@ -10,7 +10,7 @@ export const categories = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     nameEn: text('name_en').notNull(),
     nameEs: text('name_es').notNull(),
-    categoryType: text('category_type').notNull(),
+    // categoryType: text('category_type').notNull(), // deprecated: procedure scope now owned by procedure.stationIds
     categoryIcon: text('category_icon').notNull(),
     status: text('status').$type<CategoryStatus>().notNull().default('active'),
 

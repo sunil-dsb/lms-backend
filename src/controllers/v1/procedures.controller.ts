@@ -264,13 +264,6 @@ export const filterProcedures = catchAsync(
 
     const { page, limit, search } = getPaginationParams(req.query);
 
-    // -- categoryType filter (e.g. 'general' or station-based types) --
-    const rawType = req.query.categoryType;
-    const categoryType =
-      typeof rawType === 'string' && rawType.trim().length > 0
-        ? rawType.trim().slice(0, 100)
-        : undefined;
-
     const isPromo =
       req.query.isPromo === 'true'
         ? true
@@ -294,9 +287,7 @@ export const filterProcedures = catchAsync(
             scope: 'all',
             subcategoryIds,
             categoryIds,
-            categoryType,
             search,
-            showInListing: true,
           }
         : {
             status,
@@ -304,9 +295,7 @@ export const filterProcedures = catchAsync(
             stationIds,
             subcategoryIds,
             categoryIds,
-            categoryType,
             search,
-            showInListing: status === 'archived' ? undefined : true,
           },
       page,
       limit,
