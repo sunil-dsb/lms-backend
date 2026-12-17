@@ -65,6 +65,30 @@ export async function updateProcedure(
   }
 
   const targetStatus = input.status ?? existing.status;
+
+  // Scope is controlled per procedure. General procedures force no stations;
+  // station-specific procedures keep their selected stations. Legacy rows
+  // whose showInListing drifted are normalized from their stationIds.
+  const existingStationIds = existing.stationIds ?? [];
+  const nextStationIds =
+    input.stationIds !== undefined
+      ? (input.stationIds ?? [])
+      : existingStationIds;
+  // Scope is controlled per procedure. Non-empty stations always mean
+  // station-specific, even if a legacy client still sends showInListing=true;
+  // this protects existing procedures from being generalized on a partial
+  // update. With no stations, an explicit showInListing decides; otherwise
+  // preserve the row's existing scope (legacy rows with no flag were general).
+  const targetIsGeneral =
+    nextStationIds.length > 0
+      ? false
+      : input.showInListing !== undefined
+        ? input.showInListing
+        : existing.showInListing !== false;
+  if (targetIsGeneral) {
+    input.stationIds = [];
+  }
+
   if (targetStatus === 'published') {
     await assertCanPublish({
       titleEn: input.titleEn ?? existing.titleEn,
@@ -77,19 +101,19 @@ export async function updateProcedure(
           : existing.subcategoryId,
       stationIds:
         input.stationIds !== undefined ? input.stationIds : existing.stationIds,
+      isGeneral: targetIsGeneral,
       blocksEn: bodyEn ?? existing.blocksEn,
       blocksEs: bodyEs ?? existing.blocksEs,
     });
   }
 
-  // Determine the category type (new subcategory or existing).
-  // If "general", stationIds are not allowed (procedure is kitchen-wide).
+  // Category type no longer controls station scope; only verify the picked
+  // subcategory exists and its parent category is not archived.
   if (input.subcategoryId !== undefined && input.subcategoryId !== null) {
     const [subcat] = await db
       .select({
         id: subcategories.id,
         categoryStatus: categories.status,
-        categoryType: categories.categoryType,
       })
       .from(subcategories)
       .innerJoin(categories, eq(categories.id, subcategories.categoryId))
@@ -108,24 +132,6 @@ export async function updateProcedure(
         ),
         { errorCode: 'CATEGORY_ARCHIVED' },
       );
-    }
-    if (subcat.categoryType === 'general') {
-      input.stationIds = [];
-    }
-  } else if (input.subcategoryId === null) {
-    // Subcategory being removed — no category type restriction.
-  } else {
-    // Subcategory not changing — fetch existing category type.
-    if (existing.subcategoryId) {
-      const [existingSubcat] = await db
-        .select({ categoryType: categories.categoryType })
-        .from(subcategories)
-        .innerJoin(categories, eq(categories.id, subcategories.categoryId))
-        .where(eq(subcategories.id, existing.subcategoryId))
-        .limit(1);
-      if (existingSubcat?.categoryType === 'general') {
-        input.stationIds = [];
-      }
     }
   }
 
@@ -254,9 +260,7 @@ export async function updateProcedure(
       version: (existing.version ?? 1) + 1,
       rootProcedureId: rootId,
     }),
-    ...(input.showInListing !== undefined && {
-      showInListing: input.showInListing,
-    }),
+    showInListing: targetIsGeneral,
     ...(input.changeSummaryEn !== undefined && {
       changeSummaryEn: input.changeSummaryEn,
     }),
@@ -464,7 +468,6 @@ export async function updateProcedure(
     promoStartsAt: row.proc.promoStartsAt,
     promoExpiresAt: row.proc.promoExpiresAt,
     promoAudience: row.proc.promoAudience,
-    assignUsers: row.proc.assignUsers,
     stationIds: row.proc.stationIds,
     wasPromo: existing.isPromo === true,
   });

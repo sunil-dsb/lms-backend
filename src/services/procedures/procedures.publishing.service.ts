@@ -82,8 +82,12 @@ export async function updateProcedurePromo(
       promoAudience: input.isPromo
         ? (input.promoAudience ?? 'station')
         : 'station',
-      assignUsers:
-        input.isPromo && input.assignUsers ? input.assignUsers : null,
+      // Promo configuration no longer edits employee assignments. Preserve the
+      // procedure's regular assignUsers unless a legacy caller explicitly sent
+      // them; otherwise saving a promo used to wipe "Assigned to me" data.
+      ...(input.assignUsers !== undefined && {
+        assignUsers: input.isPromo ? input.assignUsers : null,
+      }),
       ...(input.stationIds !== undefined && {
         stationIds: input.stationIds.length > 0 ? input.stationIds : null,
       }),
@@ -126,7 +130,6 @@ export async function updateProcedurePromo(
     promoStartsAt: row.proc.promoStartsAt,
     promoExpiresAt: row.proc.promoExpiresAt,
     promoAudience: row.proc.promoAudience,
-    assignUsers: row.proc.assignUsers,
     stationIds: row.proc.stationIds,
     wasPromo: existing.proc.isPromo === true,
   });
@@ -138,7 +141,7 @@ export async function updateProcedurePromo(
   return pub;
 }
 
-/** Publish a procedure (draft Ã¢â€ â€™ published).
+/** Publish a procedure (draft → published).
  *  Throws 404 when the id doesn't exist, 409 when already published or archived. */
 export async function publishProcedure(
   id: string,
@@ -187,6 +190,9 @@ export async function publishProcedure(
     );
   }
 
+  const hasStations = (existing.proc.stationIds ?? []).length > 0;
+  const isGeneral = !hasStations && existing.proc.showInListing !== false;
+
   await assertCanPublish({
     titleEn: existing.proc.titleEn,
     titleEs: existing.proc.titleEs,
@@ -194,6 +200,7 @@ export async function publishProcedure(
     purposeEs: existing.proc.purposeEs,
     subcategoryId: existing.proc.subcategoryId,
     stationIds: existing.proc.stationIds,
+    isGeneral,
     blocksEn: existing.proc.blocksEn,
     blocksEs: existing.proc.blocksEs,
   });
@@ -205,6 +212,7 @@ export async function publishProcedure(
     .update(procedures)
     .set({
       status: 'published',
+      showInListing: isGeneral,
       ...(isFirstPublish && { createdAt: now }),
       updatedAt: now,
     })
@@ -263,7 +271,7 @@ export async function publishProcedure(
       );
     });
 
-  // Publishing a promo (draft Ã¢â€ â€™ live) is the moment it becomes available.
+  // Publishing a promo (draft → live) is the moment it becomes available.
   announcePromoIfActivated({
     procedureId: id,
     titleEn: existing.proc.titleEn,
@@ -273,7 +281,6 @@ export async function publishProcedure(
     promoStartsAt: existing.proc.promoStartsAt,
     promoExpiresAt: existing.proc.promoExpiresAt,
     promoAudience: existing.proc.promoAudience,
-    assignUsers: existing.proc.assignUsers,
     stationIds: existing.proc.stationIds,
     wasPromo: false,
   });

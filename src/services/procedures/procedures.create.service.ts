@@ -45,6 +45,19 @@ export async function createProcedure(
   assertRecipeIngredientsAlign(bodyEn.blocks, 'en');
   assertRecipeIngredientsAlign(bodyEs.blocks, 'es');
 
+  // Scope is a per-procedure decision: general procedures have no stations;
+  // station-specific procedures keep their selected stations.
+  const requestedStationIds = input.stationIds ?? [];
+  // Stations always win over a stale/legacy `showInListing` flag: a row with
+  // stations is station-specific. Only a row with no stations can be general;
+  // `showInListing: false` with no stations represents a station-specific
+  // draft that still needs a station before publish.
+  const isGeneral =
+    requestedStationIds.length === 0 && input.showInListing !== false;
+  if (isGeneral) {
+    input.stationIds = [];
+  }
+
   if (input.status === 'published') {
     await assertCanPublish({
       titleEn: input.titleEn,
@@ -53,6 +66,7 @@ export async function createProcedure(
       purposeEs: input.purposeEs,
       subcategoryId: input.subcategoryId,
       stationIds: input.stationIds,
+      isGeneral,
       blocksEn: bodyEn,
       blocksEs: bodyEs,
     });
@@ -75,16 +89,14 @@ export async function createProcedure(
   }
 
   // Verify the picked subcategory exists. The FK has
-  // SET NULL semantics Ã¢â‚¬â€ an invalid id would corrupt the row silently Ã¢â‚¬â€ so
-  // we surface a clean 400 / 404 here.
-  // Also fetch categoryType to enforce: "general" category => no stationIds.
-  let categoryType: string | null = null;
+  // SET NULL semantics — an invalid id would corrupt the row silently — so
+  // we surface a clean 400 / 404 here. Category type no longer controls
+  // station scope; the procedure itself owns that decision.
   if (input.subcategoryId != null) {
     const [subcat] = await db
       .select({
         id: subcategories.id,
         categoryStatus: categories.status,
-        categoryType: categories.categoryType,
       })
       .from(subcategories)
       .innerJoin(categories, eq(categories.id, subcategories.categoryId))
@@ -104,12 +116,6 @@ export async function createProcedure(
         { errorCode: 'CATEGORY_ARCHIVED' },
       );
     }
-    categoryType = subcat.categoryType;
-  }
-
-  // If category is "general", stationIds are not allowed (procedure is kitchen-wide).
-  if (categoryType === 'general') {
-    input.stationIds = [];
   }
 
   if (input.quizId != null) {
@@ -144,8 +150,7 @@ export async function createProcedure(
     promoStartsAt: input.promoStartsAt ? new Date(input.promoStartsAt) : null,
     status: input.status,
     version: 1,
-    showInListing:
-      input.showInListing !== undefined ? input.showInListing : true,
+    showInListing: isGeneral,
     changeSummaryEn: input.changeSummaryEn ?? null,
     changeSummaryEs: input.changeSummaryEs ?? null,
     blocksEn: bodyEn,
@@ -228,7 +233,6 @@ export async function createProcedure(
     promoStartsAt: row.proc.promoStartsAt,
     promoExpiresAt: row.proc.promoExpiresAt,
     promoAudience: row.proc.promoAudience,
-    assignUsers: row.proc.assignUsers,
     stationIds: row.proc.stationIds,
     wasPromo: false,
   });
