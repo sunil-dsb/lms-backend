@@ -34,9 +34,7 @@ const broadcastSchema = z.object({
 
 export const listNotifications = catchAsync(
   async (req: Request, res: Response) => {
-    const userId =
-      (req as unknown as { user?: { id: string } }).user?.id ??
-      req.auth!.user.id;
+    const userId = req.user!.id;
     const query = listQuerySchema.parse(req.query);
     const result = await notificationsService.listNotifications(userId, query);
     res.json({ success: true, data: result });
@@ -44,8 +42,7 @@ export const listNotifications = catchAsync(
 );
 
 export const markAsRead = catchAsync(async (req: Request, res: Response) => {
-  const userId =
-    (req as unknown as { user?: { id: string } }).user?.id ?? req.auth!.user.id;
+  const userId = req.user!.id;
   const id = String(req.params.id);
   const updated = await notificationsService.markAsRead(userId, id);
   if (!updated) {
@@ -56,17 +53,14 @@ export const markAsRead = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const markAllAsRead = catchAsync(async (req: Request, res: Response) => {
-  const userId =
-    (req as unknown as { user?: { id: string } }).user?.id ?? req.auth!.user.id;
+  const userId = req.user!.id;
   const result = await notificationsService.markAllAsRead(userId);
   res.json({ success: true, data: result });
 });
 
 export const getPreferences = catchAsync(
   async (req: Request, res: Response) => {
-    const userId =
-      (req as unknown as { user?: { id: string } }).user?.id ??
-      req.auth!.user.id;
+    const userId = req.user!.id;
     const prefs = await notificationsService.getPreferences(userId);
     res.json({ success: true, data: prefs });
   },
@@ -74,9 +68,7 @@ export const getPreferences = catchAsync(
 
 export const updatePreferences = catchAsync(
   async (req: Request, res: Response) => {
-    const userId =
-      (req as unknown as { user?: { id: string } }).user?.id ??
-      req.auth!.user.id;
+    const userId = req.user!.id;
     const body = preferencesSchema.parse(req.body);
     const updated = await notificationsService.updatePreferences(userId, {
       ...(body.channelInApp !== undefined

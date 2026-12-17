@@ -377,7 +377,6 @@ export async function runPromoStartAnnouncements(): Promise<void> {
       titleEn: procedures.titleEn,
       slug: procedures.slug,
       promoAudience: procedures.promoAudience,
-      assignUsers: procedures.assignUsers,
       stationIds: procedures.stationIds,
     })
     .from(procedures)
@@ -402,7 +401,6 @@ export async function runPromoStartAnnouncements(): Promise<void> {
       titleEn: promo.titleEn,
       slug: promo.slug,
       promoAudience: promo.promoAudience,
-      assignUsers: promo.assignUsers,
       stationIds: promo.stationIds,
     });
   }

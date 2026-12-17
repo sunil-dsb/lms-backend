@@ -6,6 +6,7 @@ import { emailOTP } from 'better-auth/plugins/email-otp';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { db } from '../db/client.ts';
 import config from '../config/index.ts';
+import { logger } from './logger.ts';
 import {
   user,
   session,
@@ -57,24 +58,16 @@ export const auth = betterAuth({
           .limit(1);
 
         if (!emp) {
-          console.error(`[MAGIC LINK] No employee found for email: ${email}`);
+          logger.warn('magic link requested for unknown employee');
           return;
         }
 
         if (emp.status === 'deactivated') {
-          console.warn(
-            `[MAGIC LINK] Suppressing invite magic link for deactivated employee: ${email}`,
-          );
+          logger.warn('suppressing invite magic link for deactivated employee');
           return;
         }
 
-        const parsed = new URL(url);
-        const token = parsed.searchParams.get('token');
-        const baseUrl = config.frontendBaseUrl.replace(/\/+$/, '');
-        const invitationUrl = `${baseUrl}/${emp.languagePref}/invite/token?token=${token}`;
-
-        console.log(`[DEBUG - MAGIC LINK]: ${invitationUrl}`);
-        magicLinkUrls.set(email, url); // we can still set the ugly url in cache for Postman tests
+        magicLinkUrls.set(email, url); // retained in-memory for Postman tests only
 
         // Duplicate invite email disabled — employee.service.ts sends the single
         // source-of-truth invite email (`addedToTeamTemplate`) via sendEmail.
@@ -110,8 +103,8 @@ export const auth = betterAuth({
           .limit(1);
 
         if (emp && emp.status === 'deactivated') {
-          console.warn(
-            `[EMAIL OTP] Suppressing password reset OTP for deactivated employee: ${email}`,
+          logger.warn(
+            'suppressing password reset OTP for deactivated employee',
           );
           return;
         }
@@ -124,9 +117,12 @@ export const auth = betterAuth({
             html,
             text,
           });
-          console.log(`[EMAIL OTP] Reset OTP sent successfully to ${email}`);
+          logger.info('password reset OTP email sent');
         } catch (error) {
-          console.error('[EMAIL OTP] Failed to send OTP email:', error);
+          logger.error(
+            { err: error },
+            'failed to send password reset OTP email',
+          );
         }
       },
     }),

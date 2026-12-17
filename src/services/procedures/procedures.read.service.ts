@@ -7,10 +7,12 @@ import {
   procedures,
   procedureReviews,
   procedureRevisionHistory,
+  categories,
 } from '../../db/index.ts';
 import { trainingCourseAssignments } from '../../db/schema/training-course-assignments.schema.ts';
 
 import { subcategories } from '../../db/subcategories.schema.ts';
+import { employees } from '../../db/employee.schema.ts';
 
 import { trainingChapters } from '../../db/schema/training-chapters.schema.ts';
 
@@ -28,10 +30,16 @@ async function checkSupervisorProcedureVisibility(
   procedureId: string,
   trainingCourseId?: string,
 ): Promise<boolean> {
-  // First, check standard visibility (completed courses, etc.)
+  // First, check standard visibility (station scope + completed courses).
+  const [employee] = await db
+    .select({ stationIds: employees.stationIds })
+    .from(employees)
+    .where(eq(employees.id, employeeId))
+    .limit(1);
   const standardVisible = await listProcedures(
     {
       assignedEmployeeId: employeeId,
+      stationIds: employee?.stationIds ?? [],
       procedureIds: [procedureId],
     },
     1,
@@ -87,7 +95,7 @@ async function checkSupervisorProcedureVisibility(
 }
 
 /** Fetch a single procedure by slug (used by the public doc view). Returns
- *  `null` when the slug doesn't match anything ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the caller decides whether
+ *  `null` when the slug doesn't match anything — the caller decides whether
  *  404 or just an empty result. Works for both drafts and published;
  *  status-based gating happens at the route layer. */
 export async function getProcedureBySlug(
@@ -112,9 +120,14 @@ export async function getProcedureBySlug(
     : eq(procedures.slug, slug);
 
   const [row] = await db
-    .select({ proc: procedures, subcategory: subcategories })
+    .select({
+      proc: procedures,
+      subcategory: subcategories,
+      category: categories,
+    })
     .from(procedures)
     .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
+    .leftJoin(categories, eq(categories.id, subcategories.categoryId))
     .where(condition)
     .limit(1);
   if (!row) return null;
@@ -148,13 +161,14 @@ export async function getProcedureBySlug(
     return null;
   }
 
-  // Supervisors have no stations, so direct URLs must still respect the
-  // employee-style visibility rules: general/kitchen-wide rows, promos,
-  // explicitly assigned rows, and procedures linked to completed courses.
-  // Additionally, if accessing in the context of a specific course assignment
+  // Employees and supervisors have no admin bypass, so direct URLs must
+  // respect the same visibility rules as the directory: general procedures
+  // are open to everyone; station-specific procedures require a station match
+  // (and linked course completion when a course is linked). Additionally, when
+  // accessing in the context of a specific course assignment
   // (trainingCourseId), allow procedures linked to that assignment even if
   // the course is not yet completed (e.g., chapter procedure during study).
-  if (actor?.role === 'supervisor' && actor.employeeId) {
+  if (!isAdmin && actor?.employeeId) {
     const isVisible = await checkSupervisorProcedureVisibility(
       actor.employeeId,
       row.proc.id,
@@ -163,7 +177,11 @@ export async function getProcedureBySlug(
     if (!isVisible) return null;
   }
 
-  const pub = publicProcedure({ ...row.proc, subcategory: row.subcategory });
+  const pub = publicProcedure({
+    ...row.proc,
+    subcategory: row.subcategory,
+    category: row.category,
+  });
 
   if (!isAdmin && actor?.employeeId) {
     const [review] = await db
@@ -339,6 +357,6 @@ export async function getProcedureVersions(
   );
 }
 
-/** Archive a procedure (draft ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ archived or published ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ archived).
+/** Archive a procedure (draft → archived or published → archived).
  *  Saves the current status in `previousStatus` so it can be restored.
  *  Throws 404 when the id doesn't exist or the procedure is already archived. */

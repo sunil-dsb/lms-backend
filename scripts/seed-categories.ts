@@ -38,7 +38,6 @@ async function seedCategories() {
     {
       nameEn: 'Onboarding',
       nameEs: 'Inducción',
-      categoryType: 'general' as const,
       categoryIcon: 'user',
       subcats: [
         { en: 'Culture', es: 'Cultura' },
@@ -49,7 +48,6 @@ async function seedCategories() {
     {
       nameEn: 'Food Safety',
       nameEs: 'Seguridad Alimentaria',
-      categoryType: 'general' as const,
       categoryIcon: 'shield-check',
       subcats: [
         { en: 'Hygiene', es: 'Higiene' },
@@ -61,7 +59,6 @@ async function seedCategories() {
     {
       nameEn: 'Cleaning',
       nameEs: 'Limpieza',
-      categoryType: 'general' as const,
       categoryIcon: 'sparkles',
       subcats: [
         { en: 'Dishwashing', es: 'Lavado de Platos' },
@@ -71,12 +68,11 @@ async function seedCategories() {
     },
   ];
 
-  // --- STATION-BASED CATEGORIES ---
+  // --- STATION-BASED CATEGORIES (now just categories; procedure scope is per-procedure) ---
   const stationData = [
     {
       nameEn: 'Kitchen Operations',
       nameEs: 'Operaciones de Cocina',
-      categoryType: 'station_based' as const,
       categoryIcon: 'pot',
       subcats: [
         { en: 'Station Setup', es: 'Configuración de Estación' },
@@ -86,7 +82,6 @@ async function seedCategories() {
     {
       nameEn: 'Opening and Closing',
       nameEs: 'Apertura y Cierre',
-      categoryType: 'station_based' as const,
       categoryIcon: 'door',
       subcats: [
         { en: 'Opening Procedures', es: 'Procedimientos de Apertura' },
@@ -97,7 +92,6 @@ async function seedCategories() {
     {
       nameEn: 'Equipment',
       nameEs: 'Equipo',
-      categoryType: 'station_based' as const,
       categoryIcon: 'briefcase',
       subcats: [
         { en: 'Operation', es: 'Operación' },
@@ -108,7 +102,6 @@ async function seedCategories() {
     {
       nameEn: 'Recipes',
       nameEs: 'Recetas',
-      categoryType: 'station_based' as const,
       categoryIcon: 'book-open',
       subcats: [{ en: 'Cooking', es: 'Cocción' }],
     },
@@ -124,8 +117,7 @@ async function seedCategories() {
         id: crypto.randomUUID(),
         nameEn: data.nameEn,
         nameEs: data.nameEs,
-        categoryType: data.categoryType,
-        categoryIcon: data.nameEn,
+        categoryIcon: data.categoryIcon,
         createdBy: creatorId,
       })
       .returning();

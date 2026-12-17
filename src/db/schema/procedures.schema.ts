@@ -27,7 +27,7 @@ export const procedures = pgTable(
     purposeEn: text('purpose_en').notNull(),
     purposeEs: text('purpose_es').notNull(),
     // FK to subcategories.id; SET NULL on subcategory archive keeps the procedure
-    // reachable (the reader renders "â€”" instead of the subcategory pill).
+    // reachable (the reader renders "—" instead of the subcategory pill).
     subcategoryId: uuid('subcategory_id').references(() => subcategories.id, {
       onDelete: 'set null',
     }),

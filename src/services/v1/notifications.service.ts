@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   notifications,
@@ -338,31 +338,27 @@ export async function broadcastPromo({
  *
  * Shared by the procedure save paths (create / edit / promo config) and the
  * promo-start cron so every route targets the same people:
- *  - `promoAudience === 'everyone'`, or no audience at all → all active staff;
- *  - otherwise → explicitly assigned employees plus employees at the promo's
- *    stations.
- * Only employees who can actually see the promo are notified.
+ *  - `promoAudience === 'everyone'`, or no stations selected → all active staff;
+ *  - otherwise → active employees at the promo's stations.
+ * Promo assignment is not stored here: regular assignUsers is independent and
+ * only marks the procedure as directly assigned for eligible staff.
  */
 export async function notifyPromoAudience({
   procedureId,
   titleEn,
   slug,
   promoAudience,
-  assignUsers,
   stationIds,
 }: {
   procedureId: string;
   titleEn: string;
   slug: string;
   promoAudience?: 'station' | 'everyone' | null | undefined;
-  assignUsers?: string[] | null | undefined;
   stationIds?: string[] | null | undefined;
 }) {
-  const assigneeIds = assignUsers ?? [];
   const stationIdsArr = stationIds ?? [];
   const kitchenWide =
-    promoAudience === 'everyone' ||
-    (assigneeIds.length === 0 && stationIdsArr.length === 0);
+    promoAudience === 'everyone' || stationIdsArr.length === 0;
 
   let rows: { userId: string | null }[];
   if (kitchenWide) {
@@ -371,22 +367,18 @@ export async function notifyPromoAudience({
       .from(employees)
       .where(eq(employees.status, 'active'));
   } else {
-    const matches: SQL[] = [];
-    if (assigneeIds.length > 0) {
-      matches.push(inArray(employees.id, assigneeIds));
-    }
-    if (stationIdsArr.length > 0) {
-      matches.push(
-        sql`${employees.stationIds} && ARRAY[${sql.join(
-          stationIdsArr.map((sid) => sql`${sid}::uuid`),
-          sql`, `,
-        )}]`,
-      );
-    }
     rows = await db
       .select({ userId: employees.userId })
       .from(employees)
-      .where(and(eq(employees.status, 'active'), or(...matches)!));
+      .where(
+        and(
+          eq(employees.status, 'active'),
+          sql`${employees.stationIds} && ARRAY[${sql.join(
+            stationIdsArr.map((sid) => sql`${sid}::uuid`),
+            sql`, `,
+          )}]`,
+        ),
+      );
   }
 
   const uniqueIds = Array.from(

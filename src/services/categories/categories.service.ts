@@ -14,7 +14,6 @@ export interface PublicCategory {
   id: string;
   nameEn: string;
   nameEs: string;
-  categoryType: string;
   categoryIcon: string;
   status: CategoryStatus;
   proceduresCount: number;
@@ -28,7 +27,6 @@ export function publicCategory(
     id: row.id,
     nameEn: row.nameEn,
     nameEs: row.nameEs,
-    categoryType: row.categoryType,
     categoryIcon: row.categoryIcon,
     status: row.status,
     proceduresCount,
@@ -72,14 +70,12 @@ export async function getProceduresCountForCategoryId(
 export interface CategoryCreateInput {
   nameEn: string;
   nameEs: string;
-  categoryType: string;
   categoryIcon: string;
 }
 
 export interface CategoryPatchInput {
   nameEn?: string | undefined;
   nameEs?: string | undefined;
-  categoryType?: string | undefined;
   categoryIcon?: string | undefined;
 }
 
@@ -159,19 +155,10 @@ export async function createCategory(
 ): Promise<PublicCategory> {
   const nameEn = input.nameEn.trim();
   const nameEs = input.nameEs.trim();
-  const categoryType = input.categoryType.trim();
   const categoryIcon = input.categoryIcon.trim();
-  if (
-    nameEn.length === 0 ||
-    nameEs.length === 0 ||
-    categoryType.length === 0 ||
-    categoryIcon.length === 0
-  ) {
+  if (nameEn.length === 0 || nameEs.length === 0 || categoryIcon.length === 0) {
     throw Object.assign(
-      new ApiError(
-        'nameEn, nameEs, categoryType, and categoryIcon are required',
-        400,
-      ),
+      new ApiError('nameEn, nameEs, and categoryIcon are required', 400),
       {
         errorCode: 'INVALID_INPUT',
       },
@@ -190,7 +177,6 @@ export async function createCategory(
     id,
     nameEn,
     nameEs,
-    categoryType,
     categoryIcon,
     createdBy: actor.userId,
   });
@@ -287,15 +273,6 @@ export async function updateCategory(id: string, patch: CategoryPatchInput) {
       );
     }
     clean.nameEs = v;
-  }
-  if (patch.categoryType !== undefined) {
-    const v = patch.categoryType.trim();
-    if (v.length === 0) {
-      throw Object.assign(new ApiError('categoryType cannot be empty', 400), {
-        errorCode: 'INVALID_INPUT',
-      });
-    }
-    clean.categoryType = v;
   }
   if (patch.categoryIcon !== undefined) {
     const v = patch.categoryIcon.trim();

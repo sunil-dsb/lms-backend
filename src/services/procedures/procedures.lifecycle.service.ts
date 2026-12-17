@@ -43,12 +43,10 @@ export async function autoArchiveExpiredPromos(): Promise<void> {
 }
 
 /** Admin-only list of procedures. Newest first. Optionally filtered by:
- *  - `status`         Ã¢â‚¬â€œ 'draft' | 'published'
- *  - `stationIds`     Ã¢â‚¬â€œ one or more station UUIDs (OR semantics)
- *  - `subcategoryIds` Ã¢â‚¬â€œ one or more subcategory UUIDs (OR semantics)
- *  - `categoryIds`    Ã¢â‚¬â€œ one or more category UUIDs (OR semantics)
- *  - `categoryType`   Ã¢â‚¬â€œ category_type exact match, case-insensitive
- *    (e.g. 'general' or station-based types). AND-combined with the rest.
+ *  - `status`         – 'draft' | 'published'
+ *  - `stationIds`     – one or more station UUIDs (OR semantics)
+ *  - `subcategoryIds` – one or more subcategory UUIDs (OR semantics)
+ *  - `categoryIds`    – one or more category UUIDs (OR semantics)
  *
  *  Returns the full public shape so the editor can re-open a draft without a
  *  second fetch. */
@@ -106,7 +104,7 @@ export async function archiveProcedure(
   });
 }
 
-/** Unarchive a procedure Ã¢â‚¬â€ restores it to its `previousStatus` (draft or
+/** Unarchive a procedure — restores it to its `previousStatus` (draft or
  *  published). Falls back to 'draft' if no previousStatus was recorded.
  *  Throws 404 when the id doesn't exist or the procedure is not archived. */
 export async function unarchiveProcedure(
@@ -165,7 +163,9 @@ export async function unarchiveProcedure(
   });
 }
 
-/** Update the station links of a procedure (array, null clears). */
+/** Update the station links of a procedure. General <-> station-specific is
+ *  changed in the procedure editor; this endpoint only reassigns a
+ *  station-specific procedure, so it never accepts an empty list. */
 export async function updateProcedureStations(
   id: string,
   stationIds: string[] | null,
@@ -173,27 +173,41 @@ export async function updateProcedureStations(
 ): Promise<PublicProcedure> {
   const now = new Date();
   const ids = stationIds ?? [];
-  if (ids.length > 0) {
-    const st = await db
-      .select({ id: stations.id })
-      .from(stations)
-      .where(inArray(stations.id, ids));
-    if (st.length !== ids.length) {
-      throw Object.assign(new ApiError('Station not found', 404), {
-        errorCode: 'STATION_NOT_FOUND',
-      });
-    }
-  }
 
   const [before] = await db
     .select({ titleEn: procedures.titleEn, stationIds: procedures.stationIds })
     .from(procedures)
     .where(eq(procedures.id, id))
     .limit(1);
+  if (!before) {
+    throw Object.assign(new ApiError('Procedure not found', 404), {
+      errorCode: 'NOT_FOUND',
+    });
+  }
+
+  if (ids.length === 0) {
+    throw Object.assign(
+      new ApiError(
+        'At least one station is required. Change the procedure scope in the editor to make it general.',
+        400,
+      ),
+      { errorCode: 'STATIONS_REQUIRED' },
+    );
+  }
+
+  const st = await db
+    .select({ id: stations.id })
+    .from(stations)
+    .where(inArray(stations.id, ids));
+  if (st.length !== ids.length) {
+    throw Object.assign(new ApiError('Station not found', 404), {
+      errorCode: 'STATION_NOT_FOUND',
+    });
+  }
 
   await db
     .update(procedures)
-    .set({ stationIds: ids.length > 0 ? ids : null, updatedAt: now })
+    .set({ stationIds: ids, showInListing: false, updatedAt: now })
     .where(eq(procedures.id, id));
   const [row] = await db
     .select({ proc: procedures, subcategory: subcategories })
@@ -230,7 +244,7 @@ export async function deleteProcedure(
   id: string,
   actor: AuditActor,
 ): Promise<void> {
-  // Capture the title first Ã¢â‚¬â€ after the DELETE the label is gone.
+  // Capture the title first — after the DELETE the label is gone.
   const [existing] = await db
     .select({
       id: procedures.id,
