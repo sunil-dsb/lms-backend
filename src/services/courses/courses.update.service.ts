@@ -37,6 +37,7 @@ import {
   loadChapterQuizQuestions,
 } from './courses.shared.ts';
 import { syncCourseStationAssignments } from './courses.create.service.ts';
+import { pruneCourseVersions } from '../versioning/version-limit.service.ts';
 
 export async function updateCourse(
   id: string,
@@ -51,7 +52,8 @@ export async function updateCourse(
       .select()
       .from(trainingCourses)
       .where(eq(trainingCourses.id, id))
-      .limit(1);
+      .limit(1)
+      .for('update');
 
     if (!existing) {
       throw new ApiError('Training course not found', 404, true, '', {
@@ -378,6 +380,24 @@ export async function updateCourse(
         action: 'update',
         changes,
       });
+    }
+
+    if (input.createNewVersion === true) {
+      // Hard cap: keep the newest MAX_LINEAGE_VERSIONS. Deleting a snapshot
+      // course cascades to its cloned chapters, assignments and rules — the
+      // live course (same id forever) is never a candidate.
+      const pruned = await pruneCourseVersions(tx, rootCourseId, id);
+      for (const victim of pruned) {
+        await recordAudit({
+          actor,
+          executor: tx,
+          itemType: 'course',
+          itemId: victim.id,
+          itemName: `${updatedCourse.titleEn} (v${victim.version})`,
+          action: 'delete',
+          changes: { version: { from: victim.version, to: null } },
+        });
+      }
     }
 
     return {

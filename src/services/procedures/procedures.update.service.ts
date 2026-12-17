@@ -22,6 +22,7 @@ import { stations } from '../../db/stations.schema.ts';
 import { employees } from '../../db/employee.schema.ts';
 import { trainingChapters } from '../../db/schema/training-chapters.schema.ts';
 import { updateCourse } from '../courses/courses.service.ts';
+import { pruneProcedureVersions } from '../versioning/version-limit.service.ts';
 
 import type { PublicProcedure } from './procedures.shared.ts';
 
@@ -206,37 +207,6 @@ export async function updateProcedure(
   // Validate first so a rejected version update cannot leave an archive row
   // behind without publishing the updated procedure.
   const rootId = existing.rootProcedureId ?? existing.id;
-  if (input.createNewVersion === true) {
-    const archiveSlug = `${existing.slug}-v${existing.version ?? 1}-${crypto.randomUUID().slice(0, 6)}`;
-    await db.insert(procedures).values({
-      id: crypto.randomUUID(),
-      slug: archiveSlug,
-      titleEn: existing.titleEn,
-      titleEs: existing.titleEs,
-      purposeEn: existing.purposeEn,
-      purposeEs: existing.purposeEs,
-      subcategoryId: existing.subcategoryId,
-      stationIds: existing.stationIds,
-      quizId: existing.quizId,
-      procedureImage: existing.procedureImage,
-      assignUsers: existing.assignUsers,
-      status: 'archived',
-      version: existing.version ?? 1,
-      rootProcedureId: rootId,
-      showInListing: false,
-      changeSummaryEn: existing.changeSummaryEn,
-      changeSummaryEs: existing.changeSummaryEs,
-      blocksEn: existing.blocksEn,
-      blocksEs: existing.blocksEs,
-      isPromo: false,
-      promoExpiresAt: null,
-      promoStartsAt: null,
-      promoAudience: existing.promoAudience ?? 'station',
-      createdBy: existing.createdBy,
-      createdAt: existing.createdAt,
-      updatedAt: new Date(),
-    });
-  }
 
   const now = new Date();
   const isFirstPublish =
@@ -308,9 +278,50 @@ export async function updateProcedure(
     ...(shouldBumpUpdatedAt && { updatedAt: now }),
   };
 
-  if (procedureBodyChanged && contentOrQuizChanged) {
-    const revision = (existing.contentRevision ?? 1) + 1;
-    await db.transaction(async (tx) => {
+  // One transaction: lock the live row, snapshot the version being replaced,
+  // save the new content, then FIFO-prune the oldest archived versions. If
+  // anything fails, no stray snapshot or extra version is left behind.
+  await db.transaction(async (tx) => {
+    await tx
+      .select({ id: procedures.id })
+      .from(procedures)
+      .where(eq(procedures.id, id))
+      .for('update');
+
+    if (input.createNewVersion === true) {
+      const archiveSlug = `${existing.slug}-v${existing.version ?? 1}-${crypto.randomUUID().slice(0, 6)}`;
+      await tx.insert(procedures).values({
+        id: crypto.randomUUID(),
+        slug: archiveSlug,
+        titleEn: existing.titleEn,
+        titleEs: existing.titleEs,
+        purposeEn: existing.purposeEn,
+        purposeEs: existing.purposeEs,
+        subcategoryId: existing.subcategoryId,
+        stationIds: existing.stationIds,
+        quizId: existing.quizId,
+        procedureImage: existing.procedureImage,
+        assignUsers: existing.assignUsers,
+        status: 'archived',
+        version: existing.version ?? 1,
+        rootProcedureId: rootId,
+        showInListing: false,
+        changeSummaryEn: existing.changeSummaryEn,
+        changeSummaryEs: existing.changeSummaryEs,
+        blocksEn: existing.blocksEn,
+        blocksEs: existing.blocksEs,
+        isPromo: false,
+        promoExpiresAt: null,
+        promoStartsAt: null,
+        promoAudience: existing.promoAudience ?? 'station',
+        createdBy: existing.createdBy,
+        createdAt: existing.createdAt,
+        updatedAt: new Date(),
+      });
+    }
+
+    if (procedureBodyChanged && contentOrQuizChanged) {
+      const revision = (existing.contentRevision ?? 1) + 1;
       await tx
         .update(procedures)
         .set(procedureUpdate)
@@ -321,13 +332,30 @@ export async function updateProcedure(
         previousBlocksEn: existing.blocksEn,
         previousBlocksEs: existing.blocksEs,
       });
-    });
-  } else {
-    await db
-      .update(procedures)
-      .set(procedureUpdate)
-      .where(eq(procedures.id, id));
-  }
+    } else {
+      await tx
+        .update(procedures)
+        .set(procedureUpdate)
+        .where(eq(procedures.id, id));
+    }
+
+    if (input.createNewVersion === true) {
+      // Hard cap: keep the newest MAX_LINEAGE_VERSIONS. Deleted versions are
+      // permanently removed, so each prune is recorded in the audit log.
+      const pruned = await pruneProcedureVersions(tx, rootId, id);
+      for (const victim of pruned) {
+        await recordAudit({
+          actor,
+          executor: tx,
+          itemType: 'procedure',
+          itemId: victim.id,
+          itemName: `${existing.titleEn} (v${victim.version})`,
+          action: 'delete',
+          changes: { version: { from: victim.version, to: null } },
+        });
+      }
+    }
+  });
 
   const [row] = await db
     .select({
