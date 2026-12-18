@@ -225,7 +225,7 @@ export async function createCourse(
     };
   });
 
-  // Tell admins, managers, and supervisors that a new course exists.
+  // Tell admins and managers (who can create courses) that a new course exists.
   // Fire-and-forget so a slow email cannot block the create response.
   Promise.all([
     notificationsService.getSuperAdminUserIds(),
@@ -234,7 +234,7 @@ export async function createCourse(
       .from(employees)
       .where(
         and(
-          inArray(employees.role, ['manager', 'supervisor']),
+          inArray(employees.role, ['manager']),
           eq(employees.status, 'active'),
         ),
       ),
