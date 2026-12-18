@@ -663,7 +663,7 @@ export const exportTrainingProgress = catchAsync(
 
     const scopedEmployeeIds = await getScopedEmployeeIds(req);
 
-    const csvContent = await courseProgressService.exportTrainingProgressCsv({
+    const workbook = await courseProgressService.exportTrainingProgressXlsx({
       ...(typeof rawStatus === 'string'
         ? { status: rawStatus as (typeof validStatuses)[number] }
         : {}),
@@ -677,11 +677,14 @@ export const exportTrainingProgress = catchAsync(
     });
 
     const dateStr = new Date().toISOString().slice(0, 10);
-    const filename = `training-compliance-${rawGroupBy === 'course' ? 'courses' : 'employees'}-${dateStr}.csv`;
+    const filename = `training-report-${rawGroupBy === 'course' ? 'by-course' : 'by-employee'}-${dateStr}.xlsx`;
 
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.status(200).send(csvContent);
+    res.status(200).send(workbook);
   },
 );
 

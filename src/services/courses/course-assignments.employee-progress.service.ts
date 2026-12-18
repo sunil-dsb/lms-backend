@@ -506,6 +506,7 @@ export async function getEmployeeTrainingCourse(
       titleEs: course.titleEs,
       purposeEn: course.purposeEn,
       purposeEs: course.purposeEs,
+      coverImage: course.coverImage ?? null,
       version: course.version ?? 1,
       contentRevision: course.contentRevision ?? 1,
       changeSummaryEn: course.changeSummaryEn ?? null,

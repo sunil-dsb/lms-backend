@@ -70,6 +70,8 @@ export async function updateCourse(
     if (input.titleEs !== undefined) updateValues.titleEs = input.titleEs;
     if (input.purposeEn !== undefined) updateValues.purposeEn = input.purposeEn;
     if (input.purposeEs !== undefined) updateValues.purposeEs = input.purposeEs;
+    if (input.coverImage !== undefined)
+      updateValues.coverImage = input.coverImage;
     if (input.assignUsers !== undefined)
       updateValues.assignUsers = input.assignUsers;
     if (input.stationIds !== undefined)
@@ -87,6 +89,7 @@ export async function updateCourse(
         titleEs: existing.titleEs,
         purposeEn: existing.purposeEn,
         purposeEs: existing.purposeEs,
+        coverImage: existing.coverImage,
         status: 'archived',
         version: existing.version ?? 1,
         rootCourseId: rootCourseId,
@@ -286,6 +289,7 @@ export async function updateCourse(
           'titleEs',
           'purposeEn',
           'purposeEs',
+          'coverImage',
           'changeSummaryEn',
           'changeSummaryEs',
           'status',

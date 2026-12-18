@@ -1,5 +1,12 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import * as notificationsService from '../v1/notifications.service.ts';
+import {
+  buildXlsx,
+  colName,
+  XS,
+  type XCell,
+  type XStyle,
+} from '../../lib/xlsx.ts';
 import { logger } from '../../config/logger.ts';
 import { and, asc, eq, gt, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
@@ -288,6 +295,7 @@ export async function getTrainingProgress(
       dueDate: trainingCourseAssignments.dueDate,
       currentChapterNumber: trainingChapters.number,
       courseCompletedAt: trainingCourseAssignments.courseCompletedAt,
+      assignedAt: trainingCourseAssignments.assignedAt,
       overrideUntil: trainingCourseAssignments.overrideUntil,
       overrideReason: trainingCourseAssignments.overrideReason,
     })
@@ -342,6 +350,7 @@ export async function getTrainingProgress(
         overrideUntil: string | null;
         overrideReason: string | null;
         courseCompletedAt: string | null;
+        assignedAt: string | null;
       }>;
     }
   >();
@@ -431,6 +440,7 @@ export async function getTrainingProgress(
       courseCompletedAt: r.courseCompletedAt
         ? r.courseCompletedAt.toISOString()
         : null,
+      assignedAt: r.assignedAt ? r.assignedAt.toISOString() : null,
     });
 
     let courseEntry = courseMap.get(r.courseId);
@@ -476,7 +486,9 @@ export async function getTrainingProgress(
     const current = unfinished[0] || null;
     const hasOverdue = emp.assignments.some((a) => a.isOverdue);
     const hasDueSoon = emp.assignments.some((a) => a.isDueSoon);
-    const hasStarted = emp.assignments.some((a) => a.isStarted);
+    // Finishing a course counts as starting: "1 of 2 done" is in progress.
+    const hasStarted =
+      emp.coursesDone > 0 || emp.assignments.some((a) => a.isStarted);
     const allDone =
       emp.coursesTotal > 0 && emp.coursesDone === emp.coursesTotal;
     const isOverridden = emp.assignments.some(
@@ -526,6 +538,8 @@ export async function getTrainingProgress(
               isRequired: assignment.isRequired,
               isOverridden: assignment.isOverridden,
               courseCompletedAt: assignment.courseCompletedAt,
+              assignedAt: assignment.assignedAt,
+              currentChapter: assignment.currentChapter,
             })),
           }
         : {}),
@@ -542,7 +556,7 @@ export async function getTrainingProgress(
           ? 'overdue'
           : c.hasDueSoon
             ? 'due_soon'
-            : c.hasStarted
+            : c.hasStarted || c.peopleDone > 0
               ? 'in_progress'
               : 'not_started';
 
@@ -629,95 +643,198 @@ export async function getTrainingProgress(
 /**
  * Generates an RFC-4180 compliant CSV string representing the training & compliance progress.
  */
-export async function exportTrainingProgressCsv(
+/**
+ * The Progress export as an Excel workbook: a "Summary" tab with the
+ * conclusions, and a "Detail" tab with one row per employee/course, most
+ * urgent first, each carrying a "What to do" action.
+ */
+export async function exportTrainingProgressXlsx(
   options: TrainingProgressOptions = {},
-): Promise<string> {
+): Promise<Buffer> {
   const exportOpts: TrainingProgressOptions = {
     includeAssignments: true,
   };
   if (options.status) exportOpts.status = options.status;
-  if (options.groupBy) exportOpts.groupBy = options.groupBy;
+  // groupBy is deliberately NOT forwarded: it turns on pagination, which
+  // capped every export at the first page (10 rows).
   if (options.search) exportOpts.search = options.search;
   if (options.employeeIds) exportOpts.employeeIds = options.employeeIds;
 
   // Retrieve unpaginated progress dataset with assignments included
   const progress = await getTrainingProgress(exportOpts);
+  // The course view needs every assignment of the filtered courses, not
+  // only those of employees that matched the course search/status filter.
+  const everyone =
+    options.groupBy === 'course' || options.status || options.search
+      ? await getTrainingProgress({
+          includeAssignments: true,
+          ...(options.employeeIds ? { employeeIds: options.employeeIds } : {}),
+        })
+      : progress;
 
-  const escapeCsv = (val: unknown): string => {
-    if (val === null || val === undefined) return '""';
-    const str = String(val).replace(/"/g, '""');
-    return `"${str}"`;
+  const summarySheet: XCell[][] = [];
+  const cur = summarySheet;
+  const row = (cells: XCell[]) => {
+    cur.push(cells);
   };
+  const DAY = 1000 * 60 * 60 * 24;
+  const todayStart = new Date().setHours(0, 0, 0, 0);
+  const dayDiff = (iso: string): number => {
+    const d = new Date(iso);
+    d.setHours(0, 0, 0, 0);
+    return Math.round((d.getTime() - todayStart) / DAY);
+  };
+  const pct = (done: number, total: number): number =>
+    total > 0 ? Math.round((done / total) * 100) : 0;
+  const ymd = (iso: string | null | undefined): string =>
+    iso ? iso.slice(0, 10) : '';
+  type A = NonNullable<
+    (typeof progress.employees)[number]['assignments']
+  >[number];
 
-  const lines: string[] = [];
-
+  const reportTitle =
+    'Training report — ' +
+    (options.groupBy === 'course' ? 'by course' : 'by employee');
+  row([{ v: reportTitle, s: XS.titleCenter }]);
+  row([
+    {
+      v: `Generated ${new Date().toISOString().slice(0, 10)}${options.groupBy === 'course' ? ' · lowest completion first' : ''}`,
+      s: XS.mutedCenter,
+    },
+  ]);
+  cur.push([]);
   if (options.groupBy === 'course') {
-    lines.push(
-      [
-        'Course Name (EN)',
-        'Course Name (ES)',
-        'People Completed',
-        'People Assigned',
-        'Status',
-      ]
-        .map(escapeCsv)
-        .join(','),
+    type Person = { name: string; a: A };
+    const byCourse = new Map<string, Person[]>();
+    for (const e of everyone.employees)
+      for (const a of e.assignments ?? []) {
+        const list = byCourse.get(a.courseId) ?? [];
+        list.push({ name: e.name, a });
+        byCourse.set(a.courseId, list);
+      }
+
+    row([
+      'Course',
+      'People assigned',
+      'Completed',
+      'Progress %',
+      'Pending (due date)',
+      'Completed (date)',
+      'Next due date',
+    ]);
+    // Lowest completion first (the PDF's "lowest completion" order); ties:
+    // more people still to finish first, then by name.
+    const courses = [...progress.courses].sort(
+      (x, y) =>
+        pct(x.peopleDone, x.peopleTotal) - pct(y.peopleDone, y.peopleTotal) ||
+        y.peopleTotal - y.peopleDone - (x.peopleTotal - x.peopleDone) ||
+        x.course.titleEn.localeCompare(y.course.titleEn),
     );
-    for (const c of progress.courses) {
-      lines.push(
-        [
-          c.course.titleEn,
-          c.course.titleEs,
-          c.peopleDone,
-          c.peopleTotal,
-          c.status,
-        ]
-          .map(escapeCsv)
-          .join(','),
-      );
+    for (const c of courses) {
+      const ps = byCourse.get(c.course.id) ?? [];
+      const pend = ps
+        .filter((p) => !p.a.isComplete)
+        .sort((x, y) => dayDiff(x.a.dueDate) - dayDiff(y.a.dueDate));
+      const dn = ps.filter((p) => p.a.isComplete);
+      const next = pend[0];
+      row([
+        c.course.titleEn,
+        c.peopleTotal,
+        c.peopleDone,
+        `${pct(c.peopleDone, c.peopleTotal)}%`,
+        pend
+          .map(
+            (x) =>
+              `${x.name} (${ymd(x.a.dueDate)}${x.a.isOverdue ? `, overdue ${-dayDiff(x.a.dueDate)}d` : ''})`,
+          )
+          .join('\n') || '—',
+        dn.map((x) => `${x.name} (${ymd(x.a.courseCompletedAt)})`).join('\n') ||
+          '—',
+        next ? `${ymd(next.a.dueDate)} — ${next.name}` : '—',
+      ]);
     }
   } else {
-    lines.push(
-      [
-        'Employee Name',
-        'Email',
-        'Station',
-        'Compliance Status',
-        'Active Manager Override',
-        'Required Courses Completed',
-        'Required Courses Total',
-        'All Courses Completed',
-        'All Courses Total',
-        'Overdue Courses',
-      ]
-        .map(escapeCsv)
-        .join(','),
+    row([
+      'Employee',
+      'Courses assigned',
+      'Courses completed',
+      'Progress %',
+      'Pending courses (due date)',
+      'Completed courses (date)',
+      'Next due date',
+    ]);
+    const ordered = [...progress.employees].sort((x, y) =>
+      x.name.localeCompare(y.name),
     );
-
-    for (const e of progress.employees) {
-      const overdueTitles = (e.assignments || [])
-        .filter((a) => a.isOverdue)
-        .map((a) => a.courseTitleEn)
-        .join('; ');
-
-      lines.push(
-        [
-          e.name,
-          e.email || '',
-          e.station,
-          e.status,
-          e.isOverridden ? 'YES' : 'NO',
-          e.requiredCoursesDone ?? 0,
-          e.requiredCoursesTotal ?? 0,
-          e.coursesDone,
-          e.coursesTotal,
-          overdueTitles,
-        ]
-          .map(escapeCsv)
-          .join(','),
-      );
+    for (const e of ordered) {
+      const as = e.assignments ?? [];
+      const pend = as
+        .filter((a) => !a.isComplete)
+        .sort((x, y) => dayDiff(x.dueDate) - dayDiff(y.dueDate));
+      const dn = as.filter((a) => a.isComplete);
+      const next = pend[0];
+      row([
+        e.name,
+        e.coursesTotal,
+        e.coursesDone,
+        `${pct(e.coursesDone, e.coursesTotal)}%`,
+        pend
+          .map(
+            (a) =>
+              `${a.courseTitleEn} (${ymd(a.dueDate)}${a.isOverdue ? `, overdue ${-dayDiff(a.dueDate)}d` : ''})`,
+          )
+          .join('\n') || '—',
+        dn
+          .map((a) => `${a.courseTitleEn} (${ymd(a.courseCompletedAt)})`)
+          .join('\n') || '—',
+        next ? `${ymd(next.dueDate)} — ${next.courseTitleEn}` : '—',
+      ]);
     }
   }
 
-  return lines.join('\r\n');
+  // ---- Styling ---------------------------------------------------------
+  // Detail table: find its header row; everything after it is data.
+  const sheet = summarySheet;
+  const headerIdx = sheet.findIndex(
+    (r) => r[0] === 'Employee' || r[0] === 'Course',
+  );
+  const headers = (sheet[headerIdx] ?? []).map(String);
+  sheet[headerIdx] = headers.map((h) => ({ v: h, s: XS.header }));
+  const toneOf = (text: string): XStyle => {
+    if (/^(Done|Fully trained|Complete|On track)/.test(text)) return XS.ok;
+    if (/^(Overdue|Escalate|Chase)/.test(text)) return XS.bad;
+    if (/^(Due soon|Remind|Nudge)/.test(text)) return XS.warn;
+    return XS.wrap;
+  };
+  for (const r of sheet.slice(headerIdx + 1)) {
+    r.forEach((cell, i) => {
+      const h = headers[i] ?? '';
+      const v = cell as string | number;
+      if (h === 'Status' || h === 'What to do')
+        r[i] = { v, s: toneOf(String(v)) };
+      else if (h === 'Progress %' && typeof v === 'string' && v.endsWith('%'))
+        r[i] = {
+          v: Number(v.slice(0, -1)) / 100,
+          s: v === '100%' ? XS.percentDone : XS.percent,
+        };
+      // Counts (Courses / People assigned) centred like the % column.
+      else if (typeof v === 'number') r[i] = { v, s: XS.count };
+      else r[i] = { v, s: XS.wrap };
+    });
+  }
+
+  const widths =
+    options.groupBy === 'course'
+      ? [36, 16, 12, 12, 46, 40, 36]
+      : [26, 16, 18, 12, 50, 44, 42];
+  return buildXlsx([
+    {
+      name: 'Training report',
+      widths,
+      rows: sheet,
+      freezeRows: headerIdx + 1,
+      // Title + date centred over the full table width.
+      merges: [1, 2].map((n) => `A${n}:${colName(widths.length - 1)}${n}`),
+    },
+  ]);
 }

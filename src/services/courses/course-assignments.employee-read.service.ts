@@ -127,6 +127,7 @@ type EmployeeTrainingRow = {
   titleEs: string;
   purposeEn: string;
   purposeEs: string;
+  coverImage?: string | null;
   courseStatus: TrainingCourseStatus;
   version?: number | null;
   contentRevision?: number | null;
@@ -175,6 +176,7 @@ export async function listEmployeeTraining(employeeId: string) {
         titleEs: trainingCourses.titleEs,
         purposeEn: trainingCourses.purposeEn,
         purposeEs: trainingCourses.purposeEs,
+        coverImage: trainingCourses.coverImage,
         courseStatus: trainingCourses.status,
         version: trainingCourses.version,
         contentRevision: trainingCourses.contentRevision,
@@ -222,6 +224,7 @@ export async function listEmployeeTraining(employeeId: string) {
         titleEs: trainingCourses.titleEs,
         purposeEn: trainingCourses.purposeEn,
         purposeEs: trainingCourses.purposeEs,
+        coverImage: trainingCourses.coverImage,
         courseStatus: trainingCourses.status,
         version: trainingCourses.version,
         contentRevision: trainingCourses.contentRevision,
