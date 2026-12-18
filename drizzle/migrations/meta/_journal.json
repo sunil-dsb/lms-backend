@@ -162,6 +162,13 @@
       "when": 1797327983511,
       "tag": "0022_powerful_dazzler",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797579286998,
+      "tag": "0023_add_course_cover_image",
+      "breakpoints": true
     }
   ]
 }

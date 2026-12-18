@@ -131,6 +131,7 @@ export async function createCourse(
         titleEs: input.titleEs,
         purposeEn: input.purposeEn,
         purposeEs: input.purposeEs,
+        coverImage: input.coverImage ?? null,
         assignUsers: input.assignUsers || [],
         stationIds: input.stationIds || [],
         status: 'published',

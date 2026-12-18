@@ -24,6 +24,8 @@ export const trainingCourses = pgTable(
     titleEs: text('title_es').notNull(),
     purposeEn: text('purpose_en').notNull(),
     purposeEs: text('purpose_es').notNull(),
+    // Optional cover/icon image (public URL from the uploads endpoint).
+    coverImage: text('cover_image'),
     status: text('status')
       .$type<TrainingCourseStatus>()
       .notNull()
@@ -82,6 +84,7 @@ export const createCourseInputSchema = z.object({
   titleEs: z.string().trim().min(1, 'Spanish title is required'),
   purposeEn: z.string().trim().min(1, 'English purpose is required'),
   purposeEs: z.string().trim().min(1, 'Spanish purpose is required'),
+  coverImage: z.string().url().nullable().optional(),
   assignUsers: z.array(z.string().uuid()).optional(),
   stationIds: z.array(z.string().uuid()).optional(),
   locationIds: z.array(z.string().uuid()).optional(),
@@ -96,6 +99,7 @@ export const updateCourseInputSchema = z.object({
   titleEs: z.string().trim().min(1).optional(),
   purposeEn: z.string().trim().min(1).optional(),
   purposeEs: z.string().trim().min(1).optional(),
+  coverImage: z.string().url().nullable().optional(),
   assignUsers: z.array(z.string().uuid()).optional(),
   stationIds: z.array(z.string().uuid()).optional(),
   locationIds: z.array(z.string().uuid()).optional(),
