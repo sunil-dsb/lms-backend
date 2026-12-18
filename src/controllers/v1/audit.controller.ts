@@ -61,9 +61,23 @@ export const listAuditLogs = catchAsync(
   },
 );
 
-/** Accepts YYYY-MM-DD only; anything else is dropped (returns undefined). */
+/**
+ * Accepts YYYY-MM-DD (read as a UTC day) or a full ISO 8601 instant such as
+ * 2026-12-17T18:30:00.000Z. The admin UI sends instants: the start and end of
+ * the day in the admin's own time zone, so "Today" means their today.
+ * Anything else is dropped (returns undefined).
+ */
 function parseDateParam(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
-  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : undefined;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  if (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(
+      trimmed,
+    ) &&
+    !Number.isNaN(Date.parse(trimmed))
+  ) {
+    return trimmed;
+  }
+  return undefined;
 }
