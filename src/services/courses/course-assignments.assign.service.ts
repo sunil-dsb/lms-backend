@@ -291,7 +291,7 @@ export async function assignCourse(
           });
       }
     } else if (targetEmployeeIds.length > 0) {
-      await tx
+      const inserted = await tx
         .insert(trainingCourseAssignments)
         .values(
           targetEmployeeIds.map((employeeId) => ({
@@ -308,7 +308,12 @@ export async function assignCourse(
             trainingCourseAssignments.courseId,
             trainingCourseAssignments.employeeId,
           ],
-        });
+        })
+        .returning({ employeeId: trainingCourseAssignments.employeeId });
+
+      // Only rows actually inserted are newly assigned — existing ones were
+      // skipped by the conflict guard and must not be re-notified.
+      newlyAssignedIds = inserted.map((r) => r.employeeId);
     }
 
     const current = existing.assignUsers || [];
