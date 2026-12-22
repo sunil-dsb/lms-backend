@@ -29,6 +29,7 @@ async function checkSupervisorProcedureVisibility(
   employeeId: string,
   procedureId: string,
   trainingCourseId?: string,
+  isSupervisor: boolean = false,
 ): Promise<boolean> {
   // First, check standard visibility (station scope + completed courses).
   const [employee] = await db
@@ -41,6 +42,7 @@ async function checkSupervisorProcedureVisibility(
       assignedEmployeeId: employeeId,
       stationIds: employee?.stationIds ?? [],
       procedureIds: [procedureId],
+      viewerIsSupervisor: isSupervisor,
     },
     1,
     1,
@@ -173,6 +175,7 @@ export async function getProcedureBySlug(
       actor.employeeId,
       row.proc.id,
       actor.trainingCourseId,
+      actor.role === 'supervisor',
     );
     if (!isVisible) return null;
   }

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   notifications,
@@ -339,7 +339,8 @@ export async function broadcastPromo({
  * Shared by the procedure save paths (create / edit / promo config) and the
  * promo-start cron so every route targets the same people:
  *  - `promoAudience === 'everyone'`, or no stations selected → all active staff;
- *  - otherwise → active employees at the promo's stations.
+ *  - otherwise → active employees at the promo's stations, plus all active
+ *    supervisors (who always see every promo).
  * Promo assignment is not stored here: regular assignUsers is independent and
  * only marks the procedure as directly assigned for eligible staff.
  */
@@ -373,10 +374,13 @@ export async function notifyPromoAudience({
       .where(
         and(
           eq(employees.status, 'active'),
-          sql`${employees.stationIds} && ARRAY[${sql.join(
-            stationIdsArr.map((sid) => sql`${sid}::uuid`),
-            sql`, `,
-          )}]`,
+          or(
+            eq(employees.role, 'supervisor'),
+            sql`${employees.stationIds} && ARRAY[${sql.join(
+              stationIdsArr.map((sid) => sql`${sid}::uuid`),
+              sql`, `,
+            )}]`,
+          ),
         ),
       );
   }

@@ -46,6 +46,8 @@ export async function listProcedures(
     search?: string | undefined;
     includeBody?: boolean | undefined;
     employeeId?: string | undefined;
+    /** Supervisors see every active promo regardless of their stations. */
+    viewerIsSupervisor?: boolean | undefined;
   } = {},
   page: number = 1,
   limit: number = 10,
@@ -89,16 +91,30 @@ export async function listProcedures(
         )}]`
       : undefined;
 
+    // Promo dishes target the stations picked in the promo config (the
+    // procedure's linked `station_ids`): employees only see a station-targeted
+    // promo when one of their stations overlaps. `everyone` (or no stations
+    // selected) keeps them kitchen-wide, and every supervisor sees all promos
+    // regardless of station.
+    const promoVisibleToViewer = filter.viewerIsSupervisor
+      ? sql`true`
+      : sql`(
+          ${procedures.promoAudience} = 'everyone'
+          OR coalesce(array_length(${procedures.stationIds}, 1), 0) = 0
+          ${stationMatch ? sql`OR ${stationMatch}` : sql``}
+        )`;
+    const promoVisibility = sql`(${procedures.isPromo} = true AND ${promoVisibleToViewer})`;
+
     if (filter.scope === 'promos') {
-      // Active promo dishes are visible kitchen-wide for all staff
-      conditions.push(sql`${procedures.isPromo} = true`);
+      conditions.push(promoVisibility);
     } else {
       // Visibility is controlled per procedure:
       //  - General (no stationIds) → visible to every employee, no course gate.
       //  - Station-specific → only employees whose stations overlap, and once
       //    the procedure is linked to a course, only after completing that
       //    course. If it has no linked course yet, station match is enough.
-      //  - Promo dishes remain visible kitchen-wide.
+      //  - Promo dishes → employees at the promo's selected stations, plus all
+      //    supervisors; course completion does not gate an active promo.
       //  - Explicit assignUsers never grant visibility.
       const linkedChapterCondition = sql`(
         tc.procedure_id = ${procedures.id}
@@ -131,7 +147,7 @@ export async function listProcedures(
       )`;
 
       const visibilityMatches: SQL[] = [
-        sql`${procedures.isPromo} = true`,
+        promoVisibility,
         sql`${procedures.isPromo} = false AND coalesce(array_length(${procedures.stationIds}, 1), 0) = 0`,
       ];
       if (stationMatch) {

@@ -98,6 +98,7 @@ export const getAllProcedures = catchAsync(
             stationIds: req.employee?.stationIds || [],
             assignedEmployeeId: req.employee?.id,
             employeeId: req.employee?.id,
+            viewerIsSupervisor: true,
             scope: 'all',
           }
         : { search, isPromo },
@@ -150,6 +151,7 @@ export const getAssignedProcedures = catchAsync(
           ? req.employee?.id || undefined
           : undefined,
         employeeId: !isAdmin ? req.employee?.id || undefined : undefined,
+        viewerIsSupervisor: req.employee?.role === 'supervisor',
         scope,
         isPromo,
         categoryIds: categoryId ? [categoryId] : undefined,
@@ -284,6 +286,7 @@ export const filterProcedures = catchAsync(
             stationIds: req.employee?.stationIds || [],
             assignedEmployeeId: req.employee?.id,
             employeeId: req.employee?.id,
+            viewerIsSupervisor: true,
             scope: 'all',
             subcategoryIds,
             categoryIds,
