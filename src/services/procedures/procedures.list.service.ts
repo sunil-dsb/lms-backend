@@ -7,6 +7,7 @@ import {
   sql,
   count,
   ilike,
+  lte,
   or,
   ne,
 } from 'drizzle-orm';
@@ -18,6 +19,7 @@ import { db } from '../../db/client.ts';
 import {
   procedures,
   procedureReviews,
+  procedureRevisionHistory,
   type ProcedureStatus,
 } from '../../db/index.ts';
 
@@ -264,14 +266,64 @@ export async function listProcedures(
     const reviewedByProcedure = new Map(
       reviewRows.map((review) => [review.procedureId, review.reviewedRevision]),
     );
+
+    // No explicit review row yet: everything published before the employee
+    // account existed is new to them, not an "update" to review. Treat the
+    // latest revision created before their account as their baseline.
+    const unresolvedIds = rows
+      .filter(
+        (row) =>
+          !reviewedByProcedure.has(row.proc.id) &&
+          (row.proc.contentRevision ?? 1) > 1,
+      )
+      .map((row) => row.proc.id);
+    const baselineByProcedure = new Map<string, number>();
+    let employeeCreatedAt: Date | null = null;
+    if (unresolvedIds.length > 0) {
+      const [employeeRow] = await db
+        .select({ createdAt: employees.createdAt })
+        .from(employees)
+        .where(eq(employees.id, filter.employeeId))
+        .limit(1);
+      employeeCreatedAt = employeeRow?.createdAt ?? null;
+      if (employeeCreatedAt) {
+        const historyRows = await db
+          .select({
+            procedureId: procedureRevisionHistory.procedureId,
+            revision: procedureRevisionHistory.revision,
+          })
+          .from(procedureRevisionHistory)
+          .where(
+            and(
+              inArray(procedureRevisionHistory.procedureId, unresolvedIds),
+              lte(procedureRevisionHistory.createdAt, employeeCreatedAt),
+            ),
+          );
+        for (const historyRow of historyRows) {
+          const currentBaseline =
+            baselineByProcedure.get(historyRow.procedureId) ?? 1;
+          if (historyRow.revision > currentBaseline) {
+            baselineByProcedure.set(
+              historyRow.procedureId,
+              historyRow.revision,
+            );
+          }
+        }
+      }
+    }
+
     for (const [i, row] of rows.entries()) {
       const reviewedRevision = reviewedByProcedure.get(row.proc.id);
       const procedure = mapped[i];
-      if (procedure) {
-        procedure.hasUnreviewedChanges =
-          reviewedRevision !== undefined
-            ? (row.proc.contentRevision ?? 1) > reviewedRevision
-            : (row.proc.contentRevision ?? 1) > 1;
+      if (!procedure) continue;
+      const currentRevision = row.proc.contentRevision ?? 1;
+      if (reviewedRevision !== undefined) {
+        procedure.hasUnreviewedChanges = currentRevision > reviewedRevision;
+      } else if (!employeeCreatedAt) {
+        procedure.hasUnreviewedChanges = false;
+      } else {
+        const baselineRevision = baselineByProcedure.get(row.proc.id) ?? 1;
+        procedure.hasUnreviewedChanges = currentRevision > baselineRevision;
       }
     }
   }

@@ -1,6 +1,6 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 
-import { and, desc, eq, gt, sql, or } from 'drizzle-orm';
+import { and, desc, eq, gt, lte, max, sql, or } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
 import {
@@ -195,11 +195,40 @@ export async function getProcedureBySlug(
       )
       .limit(1);
     const reviewedRevision = review?.reviewedRevision;
-    const effectiveReviewedRevision = reviewedRevision ?? 1;
-    pub.hasUnreviewedChanges =
-      reviewedRevision !== undefined
-        ? (row.proc.contentRevision ?? 1) > reviewedRevision
-        : (row.proc.contentRevision ?? 1) > 1;
+    const currentRevision = row.proc.contentRevision ?? 1;
+    let effectiveReviewedRevision = reviewedRevision ?? 1;
+    let hasUnreviewedChanges: boolean;
+
+    if (reviewedRevision !== undefined) {
+      hasUnreviewedChanges = currentRevision > reviewedRevision;
+    } else if (currentRevision <= 1) {
+      hasUnreviewedChanges = false;
+    } else {
+      // No explicit review yet: revisions created before the employee account
+      // existed are not "changes" to them. Baseline them to their account age.
+      const [employeeRow] = await db
+        .select({ createdAt: employees.createdAt })
+        .from(employees)
+        .where(eq(employees.id, actor.employeeId))
+        .limit(1);
+      if (!employeeRow) {
+        hasUnreviewedChanges = false;
+      } else {
+        const [baseline] = await db
+          .select({ revision: max(procedureRevisionHistory.revision) })
+          .from(procedureRevisionHistory)
+          .where(
+            and(
+              eq(procedureRevisionHistory.procedureId, row.proc.id),
+              lte(procedureRevisionHistory.createdAt, employeeRow.createdAt),
+            ),
+          );
+        effectiveReviewedRevision = baseline?.revision ?? 1;
+        hasUnreviewedChanges = currentRevision > effectiveReviewedRevision;
+      }
+    }
+
+    pub.hasUnreviewedChanges = hasUnreviewedChanges;
     if (pub.hasUnreviewedChanges) {
       const [firstPendingBodyChange] = await db
         .select({
