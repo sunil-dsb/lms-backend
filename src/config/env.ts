@@ -9,7 +9,7 @@ const envVarsSchema = z.object({
     .default('development'),
   PORT: z.preprocess(
     (val) => (typeof val === 'string' ? parseInt(val, 10) : val),
-    z.number().default(8000),
+    z.number().default(8001),
   ),
   DATABASE_URL: z.string(),
   BETTER_AUTH_SECRET: z.string(),

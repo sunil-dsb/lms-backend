@@ -49,7 +49,9 @@ export async function callOpenAiCompatible(
       model,
       messages,
       response_format: { type: 'json_object' },
-      temperature: 0.2,
+      // Low enough to stay grounded in the content, high enough that
+      // generating again does not return the same questions word for word.
+      temperature: 0.5,
       ...(isOpenRouter && {
         provider: {
           order: ['Groq', 'Cerebras', 'Together'],
@@ -85,6 +87,18 @@ export async function callOpenAiCompatible(
 }
 
 /**
+ * The part of the user message that lists questions already in the quiz, so
+ * the AI asks about something else. Empty when there are none.
+ */
+export function buildAlreadyAskedSection(existing: string[] = []): string {
+  const lines = existing
+    .map((q) => q.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+  return `\n\nALREADY ASKED (do not repeat or reword these; test other facts):\n${lines.map((q, i) => `${i + 1}. ${q}`).join('\n')}`;
+}
+
+/**
  * Builds the system instructions for generating bilingual assessment questions.
  */
 export function buildQuizSystemPrompt(
@@ -102,6 +116,11 @@ CORE PRINCIPLES — ZERO FABRICATION & STRICT ACCURACY:
    - Sequence Ordering ("sequence"): exactly ${finalSeq} questions.
 ${finalSeq === 0 ? 'CRITICAL: Sequence question count is 0. Do NOT generate ANY question with "type": "sequence". Every question must be "multiple_choice".' : ''}
 ${finalMcq === 0 ? 'CRITICAL: Multiple choice question count is 0. Do NOT generate ANY question with "type": "multiple_choice". Every question must be "sequence".' : ''}
+
+VARIETY — NO REPEATED QUESTIONS:
+- Every question must test a DIFFERENT fact, rule, step or section. Never ask the same thing twice in different words, and no two questions may have the same correct answer.
+- Spread the questions across the whole content instead of concentrating on its first part.
+- If the user message lists questions that were ALREADY ASKED, do not repeat or reword any of them; test other facts from the content instead.
 
 QUESTION TYPE SPECIFICATIONS:
 
@@ -181,6 +200,11 @@ CORE PRINCIPLES — ZERO FABRICATION & STRICT ACCURACY:
    - Sequence Ordering ("sequence"): exactly ${finalSeq} questions.
 ${finalSeq === 0 ? 'CRITICAL: Sequence question count is 0. Do NOT generate ANY question with "type": "sequence". Every question must be "multiple_choice".' : ''}
 ${finalMcq === 0 ? 'CRITICAL: Multiple choice question count is 0. Do NOT generate ANY question with "type": "multiple_choice". Every question must be "sequence".' : ''}
+
+VARIETY — NO REPEATED QUESTIONS:
+- Every question must test a DIFFERENT fact, rule, step or section. Never ask the same thing twice in different words, and no two questions may have the same correct answer.
+- Spread the questions across the whole content instead of concentrating on its first part.
+- If the user message lists questions that were ALREADY ASKED, do not repeat or reword any of them; test other facts from the content instead.
 
 QUESTION TYPE SPECIFICATIONS:
 
