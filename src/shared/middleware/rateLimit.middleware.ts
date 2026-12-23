@@ -1,4 +1,5 @@
 import rateLimit from 'express-rate-limit';
+import type { Request } from 'express';
 import httpStatus from 'http-status';
 import ApiError from '../utils/ApiError.ts';
 import config from '../../config/index.ts';
@@ -10,6 +11,7 @@ export const createLimiter = (options: {
   windowMs?: number;
   skipSuccessfulRequests?: boolean;
   message?: string;
+  keyGenerator?: (req: Request) => string | Promise<string>;
 }) =>
   rateLimit({
     windowMs: options.windowMs ?? FIFTEEN_MINUTES,
@@ -17,6 +19,7 @@ export const createLimiter = (options: {
     standardHeaders: true,
     legacyHeaders: false,
     skipSuccessfulRequests: options.skipSuccessfulRequests ?? false,
+    ...(options.keyGenerator ? { keyGenerator: options.keyGenerator } : {}),
     skip: () => config.env === 'test',
     // Route the rejection through the shared error pipeline so the response
     // shape matches every other error the API emits.

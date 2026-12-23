@@ -30,46 +30,6 @@ import {
   applyFutureHireCourseRules,
 } from '../../services/courses/course-assignments.service.ts';
 
-export const signUp = catchAsync(
-  async (req: Request, res: Response): Promise<void> => {
-    const { name, email, password } = req.body;
-
-    const signUpResponse = await auth.api.signUpEmail({
-      body: {
-        email,
-        password,
-        name,
-      },
-      asResponse: true,
-    });
-
-    if (!signUpResponse.ok) {
-      const error = await signUpResponse.json().catch(() => ({}));
-      throw new ApiError(
-        error.message || 'Sign up failed',
-        signUpResponse.status || 400,
-        true,
-        '',
-        { code: error.code || 'SIGN_UP_FAILED' },
-      );
-    }
-
-    await db
-      .update(user)
-      .set({ emailVerified: true })
-      .where(eq(user.email, email));
-
-    // better-auth's getSetCookie() returns an array of strings
-    const setCookies = signUpResponse.headers.getSetCookie();
-    if (setCookies.length > 0) {
-      res.setHeader('Set-Cookie', setCookies);
-    }
-
-    res
-      .status(201)
-      .json(ApiResponse.success('User signed up successfully', { email }));
-  },
-);
 // ============================================================================
 // GET /api/auth/me
 // ============================================================================
@@ -490,6 +450,85 @@ export const completeProfile = catchAsync(
 );
 
 // ============================================================================
+// GET /api/auth/invites/lookup/:token
+// Public metadata lookup used by the set-password page. Must stay registered
+// before /invites/:lang/:token or "lookup" would be treated as a locale.
+export const lookupInvite = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const { token } = req.params;
+    if (!token || typeof token !== 'string') {
+      throw new ApiError('Invite not found', 404, true, '', {
+        code: 'INVITE_NOT_FOUND',
+      });
+    }
+
+    const [ver] = await db
+      .select({ value: verification.value, expiresAt: verification.expiresAt })
+      .from(verification)
+      .where(eq(verification.identifier, token))
+      .limit(1);
+
+    if (!ver) {
+      throw new ApiError('Invite not found', 404, true, '', {
+        code: 'INVITE_NOT_FOUND',
+      });
+    }
+
+    let email: string | undefined;
+    try {
+      const parsed = JSON.parse(ver.value);
+      email = parsed.email;
+    } catch {
+      const match = ver.value.match(/"email"\s*:\s*"([^"]+)"/);
+      if (match) email = match[1];
+    }
+
+    if (!email) {
+      throw new ApiError('Invite not found', 404, true, '', {
+        code: 'INVITE_NOT_FOUND',
+      });
+    }
+
+    const [emp] = await db
+      .select({
+        name: employees.name,
+        email: employees.email,
+        status: employees.status,
+      })
+      .from(employees)
+      .where(eq(employees.email, email))
+      .limit(1);
+
+    if (!emp) {
+      throw new ApiError('Invite not found', 404, true, '', {
+        code: 'INVITE_NOT_FOUND',
+      });
+    }
+
+    if (emp.status === 'deactivated') {
+      throw new ApiError('Invite has been cancelled', 403, true, '', {
+        code: 'INVITE_CANCELLED',
+      });
+    }
+
+    if (ver.expiresAt.getTime() <= Date.now()) {
+      throw new ApiError('Invite has expired', 410, true, '', {
+        code: 'INVITE_EXPIRED',
+      });
+    }
+
+    res.status(200).json(
+      ApiResponse.success('Invite found', {
+        employeeName: emp.name,
+        expiresAt: ver.expiresAt.toISOString(),
+        employeeStatus: emp.status,
+        email: emp.email,
+      }),
+    );
+  },
+);
+
+// ============================================================================
 // GET /api/auth/invites/:lang/:token
 // A clean redirect endpoint so we don't have to send employees the massive Better Auth verification URL.
 export const verifyInvite = catchAsync(
@@ -505,7 +544,11 @@ export const verifyInvite = catchAsync(
       return;
     }
 
-    const betterAuthBaseUrl = config.betterAuthUrl || 'http://localhost:8000';
+    const betterAuthBaseUrl = config.betterAuthUrl;
+    if (!betterAuthBaseUrl) {
+      res.status(500).send('BETTER_AUTH_URL is not configured');
+      return;
+    }
     let targetCallback = `${config.frontendBaseUrl}/${lang}/set-password`;
 
     // Check employee status linked to this verification token

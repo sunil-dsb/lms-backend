@@ -97,16 +97,18 @@ On startup the server also runs `select 1` against the database and exits if tha
 
 ## Environment variables
 
-Config is loaded from **`development.env`** (hard coded in [src/config/env.ts](src/config/env.ts)) and validated with Zod at boot. If a required variable is missing, the app refuses to start and names the missing variable. The `.env` file in the root is **not** read by the app.
+Config is loaded from **`development.env`** outside production only, and validated with Zod at boot. In production every value must come from the real environment; the app refuses to start and names the missing variable. The `.env` file in the root is **not** read by the app.
 
 | Variable                | Required | Default                 | Purpose                                                                  |
 | ----------------------- | -------- | ----------------------- | ------------------------------------------------------------------------ |
 | `NODE_ENV`              | no       | `development`           | `development`, `production`, or `test`                                   |
 | `PORT`                  | no       | `8000`                  | HTTP port                                                                |
 | `DATABASE_URL`          | yes      | -                       | PostgreSQL connection string                                             |
-| `BETTER_AUTH_SECRET`    | yes      | -                       | Signing secret, 32 or more random characters                             |
-| `BETTER_AUTH_URL`       | no       | `http://localhost:8000` | Public base URL of this API, used for magic link redirects               |
-| `FRONTEND_BASE_URL`     | no       | `http://localhost:3000` | Frontend origin. Used for CORS, trusted origins, email links             |
+| `BETTER_AUTH_SECRET`    | yes      | -                       | Signing secret, 32 or more random characters (required in production)    |
+| `BETTER_AUTH_URL`       | prod     | -                       | Public HTTPS base URL of this API, used for magic link redirects         |
+| `FRONTEND_BASE_URL`     | prod     | `http://localhost:3000` | Public HTTPS frontend origin. Used for CORS, trusted origins, email links |
+| `CORS_ORIGINS`          | no       | -                       | Extra comma-separated allowed origins (for example a `www` host)         |
+| `COOKIE_DOMAIN`         | no       | derived                 | Shared cookie domain (e.g. `.baysics.app`). Defaults to the parent domain of `BETTER_AUTH_URL` in production |
 | `RESEND_API_KEY`        | no       | -                       | Needed to actually send invite and OTP emails                            |
 | `R2_ACCOUNT_ID`         | no       | -                       | Cloudflare account id                                                    |
 | `R2_ENDPOINT`           | no       | -                       | Optional. Defaults to `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com` |

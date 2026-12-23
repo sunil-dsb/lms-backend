@@ -1,9 +1,12 @@
-import express, { type Router } from 'express';
+import express, { type Request, type Router } from 'express';
+import { ipKeyGenerator } from 'express-rate-limit';
+import crypto from 'node:crypto';
+import { getVerifiedSessionToken } from '../../shared/utils/sessionCookie.ts';
 import {
   me,
   login,
   setPassword,
-  signUp,
+  lookupInvite,
   verifyInvite,
   forgotPassword,
   resetPasswordWithOtp,
@@ -14,7 +17,6 @@ import { createLimiter } from '../../shared/middleware/rateLimit.middleware.ts';
 import { validate } from '../../shared/middleware/validate.ts';
 import {
   setPasswordSchema,
-  signUpSchema,
   loginSchema,
   forgotPasswordSchema,
   resetPasswordWithOtpSchema,
@@ -23,7 +25,29 @@ import {
 
 const authRoute: Router = express.Router();
 
-authRoute.get('/me', me);
+/**
+ * /me is called by both the browser and the Next.js server on every layout
+ * render. Keying by the session cookie avoids putting every SSR user behind
+ * the frontend server's single egress IP. Unauthenticated calls still fall
+ * back to the client IP.
+ */
+async function meRateLimitKey(req: Request): Promise<string> {
+  const sessionToken = await getVerifiedSessionToken(req);
+  if (sessionToken) {
+    return `session:${crypto.createHash('sha256').update(sessionToken).digest('hex')}`;
+  }
+  return `ip:${ipKeyGenerator(req.ip ?? 'unknown')}`;
+}
+
+authRoute.get(
+  '/me',
+  createLimiter({
+    limit: 600,
+    keyGenerator: meRateLimitKey,
+    message: 'Too many session checks, please try again in 15 minutes.',
+  }),
+  me,
+);
 authRoute.post(
   '/login',
   createLimiter({
@@ -54,7 +78,7 @@ authRoute.post(
   completeProfile,
 );
 
-authRoute.post('/sign-up', validate(signUpSchema), signUp);
+authRoute.get('/invites/lookup/:token', lookupInvite);
 authRoute.get('/invites/:lang/:token', verifyInvite);
 
 // OTP-based password reset flow (2 steps)
