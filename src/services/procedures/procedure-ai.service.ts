@@ -387,7 +387,7 @@ async function callOpenAiCompatible(
   };
 
   if (isOpenRouter) {
-    headers['HTTP-Referer'] = 'https://lms.baysics.app';
+    headers['HTTP-Referer'] = config.frontendBaseUrl;
     headers['X-Title'] = 'LMS Backend';
   }
 

@@ -8,7 +8,6 @@ import { z } from 'zod';
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 200;
 
-const NAME_MAX_LENGTH = 120;
 /**
  * Bounded but otherwise unvalidated: the only job here is to stop an unbounded
  * string from reaching the password hasher.
@@ -52,17 +51,6 @@ export const setPasswordSchema = z.strictObject({
   password: newPasswordField,
 });
 
-export const signUpSchema = z.strictObject({
-  name: z
-    .string({ error: 'Name is required' })
-    .min(1, 'Name is required')
-    .max(NAME_MAX_LENGTH, `Name must not exceed ${NAME_MAX_LENGTH} characters`),
-  email: z
-    .string({ error: 'Email is required' })
-    .email('Invalid email address'),
-  password: newPasswordField,
-});
-
 export const loginSchema = z.strictObject({
   email: z
     .string({ error: 'Email is required' })
@@ -98,7 +86,6 @@ export type CompleteProfileInput = zType.infer<typeof _completeProfileSchema>;
 
 export type LoginInput = z.infer<typeof loginSchema>;
 export type SetPasswordInput = z.infer<typeof setPasswordSchema>;
-export type SignUpInput = z.infer<typeof signUpSchema>;
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
 export type ResetPasswordWithOtpInput = z.infer<
   typeof resetPasswordWithOtpSchema

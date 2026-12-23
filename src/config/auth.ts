@@ -32,6 +32,8 @@ import { passwordResetTemplate } from '../templates/emails/auth/password-reset.t
  */
 export const magicLinkUrls = new Map<string, string>();
 
+const isProd = config.env === 'production';
+
 export const auth = betterAuth({
   baseURL: config.betterAuthUrl,
   // 1. Drizzle adapter — points at the existing Postgres pool in db/client.ts.
@@ -129,6 +131,9 @@ export const auth = betterAuth({
   ],
   emailAndPassword: {
     enabled: true,
+    // Public self sign-up is not part of LMS. Invites create users through the
+    // magic-link plugin, so only the password provider is locked down.
+    disableSignUp: isProd,
     requireEmailVerification: false,
     minPasswordLength: 8,
     autoSignIn: false, // we sign in explicitly from the activate controller
@@ -160,11 +165,18 @@ export const auth = betterAuth({
     updateAge: 60 * 15, // sliding: extend expiry every 15 min of activity
   },
 
-  // 4. Cookie hardening — match the existing __Host- convention in production.
+  // 4. Cookie hardening — in production Better Auth adds the __Secure- prefix
+  //    itself (do not set cookiePrefix to "__Secure-" or the name gets doubled).
+  //    Sharing the cookie on the parent domain lets the frontend and API use
+  //    the same HttpOnly session cookie without a proxy. The parent domain is
+  //    derived from BETTER_AUTH_URL unless COOKIE_DOMAIN is set explicitly.
   advanced: {
     generateId: () => crypto.randomUUID(),
-    cookiePrefix: process.env.NODE_ENV === 'production' ? '__Host-' : undefined,
-    useSecureCookies: process.env.NODE_ENV === 'production',
+    useSecureCookies: isProd,
+    crossSubDomainCookies:
+      isProd && config.cookieDomain
+        ? { enabled: true, domain: config.cookieDomain }
+        : { enabled: false },
     defaultCookieAttributes: {
       httpOnly: true,
       sameSite: 'lax',
@@ -173,16 +185,8 @@ export const auth = betterAuth({
 
   // 5. CORS — only the frontend origin can call the auth endpoints.
   trustedOrigins: Array.from(
-    new Set([
-      config.frontendBaseUrl,
-      'http://localhost:3000',
-      'http://127.0.0.1:3000',
-      'https://alimentaria-lms.vercel.app',
-      ...(config.cors || []),
-    ]),
+    new Set([config.frontendBaseUrl, ...(config.cors || [])]),
   ),
-  // 6. Signing secret. MUST be set in .env for any non-dev environment.
-  secret:
-    process.env.BETTER_AUTH_SECRET ??
-    'dev-only-secret-do-not-use-in-prod-32+chars',
+  // 6. Signing secret. Validated at startup; required in production.
+  secret: config.betterAuthSecret,
 });

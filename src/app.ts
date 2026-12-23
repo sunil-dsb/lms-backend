@@ -55,10 +55,12 @@ app.use(
         /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
         /\.devtunnels\.ms$/.test(origin);
 
+      // Local and tunnel origins are for development only. Production must use
+      // the explicit allow-list so a local page cannot make credentialed calls.
       if (
         isAllowedExplicit ||
-        isLocalOrTunnel ||
-        config.env === 'development'
+        config.env === 'development' ||
+        (config.env !== 'production' && isLocalOrTunnel)
       ) {
         return callback(null, true);
       }
