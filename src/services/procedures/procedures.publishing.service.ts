@@ -22,6 +22,7 @@ import {
   publicProcedure,
   resolveAssignedUsers,
   resolveProcedureNotificationRecipients,
+  sendProcedurePublishedNotifications,
 } from './procedures.shared.ts';
 
 export interface UpdateProcedurePromoInput {
@@ -203,6 +204,7 @@ export async function publishProcedure(
     purposeEs: existing.proc.purposeEs,
     subcategoryId: existing.proc.subcategoryId,
     stationIds: existing.proc.stationIds,
+    assignUsers: existing.proc.assignUsers,
     isGeneral,
     blocksEn: existing.proc.blocksEn,
     blocksEs: existing.proc.blocksEs,
@@ -216,7 +218,12 @@ export async function publishProcedure(
     .set({
       status: 'published',
       showInListing: isGeneral,
-      ...(isFirstPublish && { createdAt: now }),
+      ...(isFirstPublish && {
+        createdAt: now,
+        contentRevision: 1,
+        previousBlocksEn: null,
+        previousBlocksEs: null,
+      }),
       updatedAt: now,
     })
     .where(eq(procedures.id, id));
@@ -236,43 +243,47 @@ export async function publishProcedure(
   // - Audience: employees who can see the procedure (station / assignment rules).
   // - Oversight: all super admins + all active supervisors/managers.
   // Deduped, and the actor is never notified about their own action.
-  resolveProcedureNotificationRecipients({
-    assignUsers: existing.proc.assignUsers,
-    stationIds: existing.proc.stationIds,
-    actorUserId: actor?.userId,
-  })
-    .then((userIds) => {
-      if (userIds.length === 0) return;
-      const type = existing.proc.isPromo
-        ? 'promo_announcement'
-        : isFirstPublish
-          ? 'procedure_published'
-          : 'procedure_updated';
-      return notificationsService.notifyMany(userIds, type, {
-        title: existing.proc.isPromo
-          ? `New promo dish: ${existing.proc.titleEn}`
-          : isFirstPublish
-            ? `New procedure published: ${existing.proc.titleEn}`
-            : `Procedure updated: ${existing.proc.titleEn}`,
-        message: existing.proc.isPromo
-          ? `"${existing.proc.titleEn}" is now live. Please review it.`
-          : isFirstPublish
-            ? `"${existing.proc.titleEn}" has been published. Please review it.`
-            : `"${existing.proc.titleEn}" has been updated. Please review the changes.`,
-        actionUrl: `/procedures/${existing.proc.slug}`,
-        metadata: {
-          procedureId: id,
-          procedureTitle: existing.proc.titleEn,
-          slug: existing.proc.slug,
-        },
-      });
+  if (existing.proc.isPromo) {
+    resolveProcedureNotificationRecipients({
+      assignUsers: existing.proc.assignUsers,
+      stationIds: existing.proc.stationIds,
+      actorUserId: actor?.userId,
     })
-    .catch((err) => {
+      .then((userIds) => {
+        if (userIds.length === 0) return;
+        return notificationsService.notifyMany(userIds, 'promo_announcement', {
+          title: `New promo dish: ${existing.proc.titleEn}`,
+          message: `"${existing.proc.titleEn}" is now live. Please review it.`,
+          actionUrl: `/procedures/${existing.proc.slug}`,
+          metadata: {
+            procedureId: id,
+            procedureTitle: existing.proc.titleEn,
+            slug: existing.proc.slug,
+          },
+        });
+      })
+      .catch((err) => {
+        logger.error(
+          { err, procedureId: id },
+          'Failed to send procedure notifications',
+        );
+      });
+  } else {
+    sendProcedurePublishedNotifications({
+      procedureId: id,
+      titleEn: existing.proc.titleEn,
+      slug: existing.proc.slug,
+      assignUsers: existing.proc.assignUsers,
+      stationIds: existing.proc.stationIds,
+      actorUserId: actor?.userId,
+      isUpdate: !isFirstPublish,
+    }).catch((err) => {
       logger.error(
         { err, procedureId: id },
         'Failed to send procedure notifications',
       );
     });
+  }
 
   // Publishing a promo (draft → live) is the moment it becomes available.
   announcePromoIfActivated({

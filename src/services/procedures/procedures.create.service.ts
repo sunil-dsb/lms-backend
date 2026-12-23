@@ -1,6 +1,5 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import crypto from 'node:crypto';
-import * as notificationsService from '../v1/notifications.service.ts';
 import { eq, inArray } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
@@ -27,7 +26,7 @@ import {
   generateUniqueSlug,
   publicProcedure,
   resolveAssignedUsers,
-  resolveProcedureNotificationRecipients,
+  sendProcedurePublishedNotifications,
 } from './procedures.shared.ts';
 
 export async function createProcedure(
@@ -66,6 +65,7 @@ export async function createProcedure(
       purposeEs: input.purposeEs,
       subcategoryId: input.subcategoryId,
       stationIds: input.stationIds,
+      assignUsers: input.assignUsers,
       isGeneral,
       blocksEn: bodyEn,
       blocksEs: bodyEs,
@@ -197,31 +197,21 @@ export async function createProcedure(
   // A procedure created directly as published (the editor's "Publish Now"
   // path) never goes through publishProcedure, so announce it here.
   if (row.proc.status === 'published' && !row.proc.isPromo) {
-    resolveProcedureNotificationRecipients({
+    sendProcedurePublishedNotifications({
+      procedureId: id,
+      titleEn: row.proc.titleEn,
+      slug: row.proc.slug,
+      revision: row.proc.contentRevision ?? 1,
       assignUsers: row.proc.assignUsers,
       stationIds: row.proc.stationIds,
       actorUserId: actor?.userId,
-    })
-      .then((userIds) => {
-        if (userIds.length === 0) return;
-        return notificationsService.notifyMany(userIds, 'procedure_published', {
-          title: `New procedure published: ${row.proc.titleEn}`,
-          message: `"${row.proc.titleEn}" has been published. Please review it.`,
-          actionUrl: `/procedures/${row.proc.slug}`,
-          metadata: {
-            procedureId: id,
-            procedureTitle: row.proc.titleEn,
-            slug: row.proc.slug,
-            revision: row.proc.contentRevision ?? 1,
-          },
-        });
-      })
-      .catch((err) => {
-        logger.error(
-          { err, procedureId: id },
-          'Failed to send procedure published notifications',
-        );
-      });
+      isUpdate: false,
+    }).catch((err) => {
+      logger.error(
+        { err, procedureId: id },
+        'Failed to send procedure published notifications',
+      );
+    });
   }
 
   announcePromoIfActivated({

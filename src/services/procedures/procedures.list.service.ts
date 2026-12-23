@@ -115,7 +115,8 @@ export async function listProcedures(
       //    course. If it has no linked course yet, station match is enough.
       //  - Promo dishes → employees at the promo's selected stations, plus all
       //    supervisors; course completion does not gate an active promo.
-      //  - Explicit assignUsers never grant visibility.
+      //  - Explicit assignUsers always grant visibility (no station or course
+      //    completion gate), for both employees and supervisors.
       const linkedChapterCondition = sql`(
         tc.procedure_id = ${procedures.id}
         OR (
@@ -148,16 +149,17 @@ export async function listProcedures(
 
       const visibilityMatches: SQL[] = [
         promoVisibility,
-        sql`${procedures.isPromo} = false AND coalesce(array_length(${procedures.stationIds}, 1), 0) = 0`,
+        sql`${procedures.isPromo} = false AND coalesce(array_length(${procedures.stationIds}, 1), 0) = 0 AND ${procedures.showInListing} IS DISTINCT FROM false`,
+        sql`${procedures.isPromo} = false AND coalesce(${procedures.assignUsers}, ARRAY[]::uuid[]) && ARRAY[${empId}::uuid]`,
+        sql`${procedures.isPromo} = false AND ${completedCourseProcedureMatch}`,
       ];
       if (stationMatch) {
         visibilityMatches.push(
-          sql`${procedures.isPromo} = false AND ${stationMatch} AND (NOT ${hasLinkedCourse} OR ${completedCourseProcedureMatch})`,
+          sql`${procedures.isPromo} = false AND ${stationMatch} AND NOT ${hasLinkedCourse}`,
         );
       }
 
-      // "Assigned to me" is the intersection of direct assignment and normal
-      // visibility. It never broadens access; station/course rules still apply.
+      // "Assigned to me" shows procedures explicitly assigned to this viewer.
       if (filter.scope === 'mine') {
         conditions.push(
           sql`coalesce(${procedures.assignUsers}, ARRAY[]::uuid[]) && ARRAY[${empId}::uuid]`,
@@ -294,14 +296,13 @@ export async function listProcedures(
       )
       .map((row) => row.proc.id);
     const baselineByProcedure = new Map<string, number>();
-    let employeeCreatedAt: Date | null = null;
     if (unresolvedIds.length > 0) {
       const [employeeRow] = await db
         .select({ createdAt: employees.createdAt })
         .from(employees)
         .where(eq(employees.id, filter.employeeId))
         .limit(1);
-      employeeCreatedAt = employeeRow?.createdAt ?? null;
+      const employeeCreatedAt = employeeRow?.createdAt ?? null;
       if (employeeCreatedAt) {
         const historyRows = await db
           .select({
@@ -333,14 +334,10 @@ export async function listProcedures(
       const procedure = mapped[i];
       if (!procedure) continue;
       const currentRevision = row.proc.contentRevision ?? 1;
-      if (reviewedRevision !== undefined) {
-        procedure.hasUnreviewedChanges = currentRevision > reviewedRevision;
-      } else if (!employeeCreatedAt) {
-        procedure.hasUnreviewedChanges = false;
-      } else {
-        const baselineRevision = baselineByProcedure.get(row.proc.id) ?? 1;
-        procedure.hasUnreviewedChanges = currentRevision > baselineRevision;
-      }
+      // Only show "Review changes" for employees who have already reviewed
+      // this procedure previously and it has since been revised.
+      procedure.hasUnreviewedChanges =
+        reviewedRevision !== undefined && currentRevision > reviewedRevision;
     }
   }
   return formatPaginatedResult(mapped, countRes?.total ?? 0, page, limit);

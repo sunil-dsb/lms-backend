@@ -12,6 +12,8 @@ import { and, asc, eq, gt, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
+  procedureReviews,
+  procedures,
   stations,
   trainingChapters,
   trainingCourseAssignments,
@@ -194,6 +196,70 @@ export async function completeCurrentChapter(
 
   if (result.courseCompletedAt) {
     try {
+      // Mark all procedures linked in this course as reviewed at their current
+      // contentRevision so future edits trigger the "Review changes" badge.
+      const chapters = await db
+        .select({
+          procedureId: trainingChapters.procedureId,
+          blocks: trainingChapters.blocks,
+        })
+        .from(trainingChapters)
+        .where(eq(trainingChapters.courseId, courseId));
+
+      const linkedProcIds = new Set<string>();
+      for (const ch of chapters) {
+        if (ch.procedureId) linkedProcIds.add(ch.procedureId);
+        if (Array.isArray(ch.blocks)) {
+          for (const blk of ch.blocks) {
+            if (
+              blk &&
+              typeof blk === 'object' &&
+              (blk as { kind?: unknown }).kind === 'linked_procedures' &&
+              Array.isArray((blk as { procedureIds?: unknown }).procedureIds)
+            ) {
+              for (const pid of (blk as { procedureIds: unknown[] })
+                .procedureIds) {
+                if (typeof pid === 'string' && pid.trim()) {
+                  linkedProcIds.add(pid);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (linkedProcIds.size > 0) {
+        const procRows = await db
+          .select({
+            id: procedures.id,
+            contentRevision: procedures.contentRevision,
+          })
+          .from(procedures)
+          .where(inArray(procedures.id, Array.from(linkedProcIds)));
+
+        const reviewedAt = result.courseCompletedAt;
+        for (const proc of procRows) {
+          await db
+            .insert(procedureReviews)
+            .values({
+              employeeId,
+              procedureId: proc.id,
+              reviewedRevision: proc.contentRevision ?? 1,
+              reviewedAt,
+            })
+            .onConflictDoUpdate({
+              target: [
+                procedureReviews.employeeId,
+                procedureReviews.procedureId,
+              ],
+              set: {
+                reviewedRevision: proc.contentRevision ?? 1,
+                reviewedAt,
+              },
+            });
+        }
+      }
+
       const [empRows, courseRows] = await Promise.all([
         db
           .select({ userId: employees.userId })

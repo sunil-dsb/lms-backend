@@ -299,19 +299,37 @@ export async function assertValidAssignedEmployees(
  * Employees who can actually see a procedure, so a notification never lands
  * on someone who cannot open it:
  *  - a General/kitchen-wide procedure (no stations) → every active employee;
- *  - a station-scoped procedure → active employees at those stations.
- * Explicit assignUsers no longer grant access (assignment is disabled for now).
- * Deduped. Supervisors/managers receive it only when they meet one of the
- * above (they see procedures through the same station rules).
+ *  - a station-scoped procedure → active employees at those stations;
+ *  - explicitly assigned users (assignUsers) → always included.
+ * Deduped.
  */
 export async function resolveProcedureNotificationUserIds(
-  _assignUsers: string[] | null | undefined,
+  assignUsers: string[] | null | undefined,
   stationIds: string[] | null | undefined,
 ): Promise<string[]> {
   const stationIdsArr = stationIds ?? [];
+  const assignIdsArr = assignUsers ?? [];
 
-  // General procedure: visible kitchen-wide to every active employee.
-  if (stationIdsArr.length === 0) {
+  const assignedUserIds =
+    assignIdsArr.length > 0
+      ? (
+          await db
+            .select({ userId: employees.userId })
+            .from(employees)
+            .where(
+              and(
+                eq(employees.status, 'active'),
+                inArray(employees.id, assignIdsArr),
+              ),
+            )
+        )
+          .map((r) => r.userId)
+          .filter((id): id is string => Boolean(id))
+      : [];
+
+  // General procedure (no stations and not explicitly restricted to assignUsers):
+  // visible kitchen-wide to every active employee.
+  if (stationIdsArr.length === 0 && assignIdsArr.length === 0) {
     const rows = await db
       .select({ userId: employees.userId })
       .from(employees)
@@ -319,24 +337,127 @@ export async function resolveProcedureNotificationUserIds(
     return rows.map((r) => r.userId).filter((id): id is string => Boolean(id));
   }
 
+  const stationUserIds =
+    stationIdsArr.length > 0
+      ? (
+          await db
+            .select({ userId: employees.userId })
+            .from(employees)
+            .where(
+              and(
+                eq(employees.status, 'active'),
+                sql`${employees.stationIds} && ARRAY[${sql.join(
+                  stationIdsArr.map((sid) => sql`${sid}::uuid`),
+                  sql`, `,
+                )}]`,
+              ),
+            )
+        )
+          .map((r) => r.userId)
+          .filter((id): id is string => Boolean(id))
+      : [];
+
+  return Array.from(new Set([...assignedUserIds, ...stationUserIds]));
+}
+
+/**
+ * Resolve active auth `userId`s for a list of employee IDs (optionally
+ * excluding the actor).
+ */
+export async function resolveAssignedEmployeeUserIds(
+  assignUsers: string[] | null | undefined,
+  excludeUserId?: string,
+): Promise<string[]> {
+  const assignIdsArr = assignUsers ?? [];
+  if (assignIdsArr.length === 0) return [];
   const rows = await db
     .select({ userId: employees.userId })
     .from(employees)
     .where(
-      and(
-        eq(employees.status, 'active'),
-        sql`${employees.stationIds} && ARRAY[${sql.join(
-          stationIdsArr.map((sid) => sql`${sid}::uuid`),
-          sql`, `,
-        )}]`,
-      ),
+      and(eq(employees.status, 'active'), inArray(employees.id, assignIdsArr)),
     );
-
   return Array.from(
     new Set(
-      rows.map((r) => r.userId).filter((id): id is string => Boolean(id)),
+      rows
+        .map((r) => r.userId)
+        .filter((id): id is string => Boolean(id) && id !== excludeUserId),
     ),
   );
+}
+
+/**
+ * Notify recipients when a procedure is published or updated:
+ * - Explicitly assigned users get `"Procedure assigned to you: ..."` on
+ *   publish / first assignment (instead of `"New procedure published: ..."`).
+ * - Other affected users (station/general audience & oversight) get the
+ *   standard `"New procedure published"` / `"Procedure updated"` message.
+ */
+export async function sendProcedurePublishedNotifications(params: {
+  procedureId: string;
+  titleEn: string;
+  slug: string;
+  revision?: number | undefined;
+  assignUsers: string[] | null | undefined;
+  stationIds: string[] | null | undefined;
+  actorUserId?: string | undefined;
+  isUpdate?: boolean | undefined;
+  newlyAssignedEmployeeIds?: string[] | undefined;
+}): Promise<void> {
+  const type: 'procedure_published' | 'procedure_updated' = params.isUpdate
+    ? 'procedure_updated'
+    : 'procedure_published';
+
+  const allRecipientUserIds = await resolveProcedureNotificationRecipients({
+    assignUsers: params.assignUsers,
+    stationIds: params.stationIds,
+    actorUserId: params.actorUserId,
+    procedureId: params.procedureId,
+  });
+
+  const assignedTargetIds = params.isUpdate
+    ? (params.newlyAssignedEmployeeIds ?? [])
+    : (params.assignUsers ?? []);
+  const assignedUserIds = await resolveAssignedEmployeeUserIds(
+    assignedTargetIds,
+    params.actorUserId,
+  );
+  const assignedSet = new Set(assignedUserIds);
+  const otherUserIds = allRecipientUserIds.filter(
+    (uid) => !assignedSet.has(uid),
+  );
+
+  const metadata = {
+    procedureId: params.procedureId,
+    procedureTitle: params.titleEn,
+    slug: params.slug,
+    ...(params.revision !== undefined && { revision: params.revision }),
+  };
+
+  if (assignedUserIds.length > 0) {
+    await notificationsService.notifyMany(
+      assignedUserIds,
+      'procedure_published',
+      {
+        title: `Procedure assigned to you: ${params.titleEn}`,
+        message: `"${params.titleEn}" has been assigned to you. Please review it.`,
+        actionUrl: `/procedures/${params.slug}`,
+        metadata: { ...metadata, assigned: true },
+      },
+    );
+  }
+
+  if (otherUserIds.length > 0) {
+    await notificationsService.notifyMany(otherUserIds, type, {
+      title: params.isUpdate
+        ? `Procedure updated: ${params.titleEn}`
+        : `New procedure published: ${params.titleEn}`,
+      message: params.isUpdate
+        ? `"${params.titleEn}" has been updated. Please review the changes.`
+        : `"${params.titleEn}" has been published. Please review it.`,
+      actionUrl: `/procedures/${params.slug}`,
+      metadata,
+    });
+  }
 }
 
 /**
@@ -585,6 +706,7 @@ export async function assertCanPublish(procedure: {
   purposeEs?: string | null | undefined;
   subcategoryId?: string | null | undefined;
   stationIds?: string[] | null | undefined;
+  assignUsers?: string[] | null | undefined;
   isGeneral?: boolean | undefined;
   blocksEn?: unknown;
   blocksEs?: unknown;
@@ -628,14 +750,17 @@ export async function assertCanPublish(procedure: {
   }
 
   // Scope is controlled per procedure: general procedures need no station;
-  // station-specific procedures require at least one station.
-  if (
-    !procedure.isGeneral &&
-    (!procedure.stationIds || procedure.stationIds.length === 0)
-  ) {
+  // non-general procedures require at least one station OR assigned user.
+  const hasStations = Boolean(
+    procedure.stationIds && procedure.stationIds.length > 0,
+  );
+  const hasAssignedUsers = Boolean(
+    procedure.assignUsers && procedure.assignUsers.length > 0,
+  );
+  if (!procedure.isGeneral && !hasStations && !hasAssignedUsers) {
     throw Object.assign(
       new ApiError(
-        'At least one station is required to publish a station-specific procedure.',
+        'At least one station or assigned user is required to publish a procedure.',
         400,
       ),
       { errorCode: 'STATIONS_REQUIRED' },
