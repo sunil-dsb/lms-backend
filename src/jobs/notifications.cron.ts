@@ -21,6 +21,7 @@ import {
 } from '../db/schema/employees.schema.ts';
 import { user } from '../db/schema/auth.schema.ts';
 import * as notificationsService from '../services/v1/notifications.service.ts';
+import { OverdueDigestCollector } from '../services/v1/overdue-digest.ts';
 import { logger } from '../config/logger.ts';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -103,8 +104,9 @@ export async function processDueAndOverdueAssignment(
   row: DueOverdueNotificationRow,
   todayUtc = startOfUtcDay(new Date()),
   options: {
-    skipEmail?: boolean;
-    adminUserIds?: string[];
+    skipEmail?: boolean | undefined;
+    adminUserIds?: string[] | undefined;
+    digestCollector?: OverdueDigestCollector | undefined;
   } = {},
 ): Promise<void> {
   if (!row.dueDate || !row.employeeUserId) return;
@@ -113,6 +115,9 @@ export async function processDueAndOverdueAssignment(
   const daysUntilDue = Math.round((dueUtc - todayUtc) / MS_PER_DAY);
   const courseUrl = `/courses/${row.courseId}`;
   const empName = row.employeeName ?? 'An employee';
+  const skipEscalationEmail = Boolean(
+    options.skipEmail || options.digestCollector,
+  );
 
   // Due soon: 3d, 1d before dueDate
   if (daysUntilDue === 3 || daysUntilDue === 1) {
@@ -209,9 +214,19 @@ export async function processDueAndOverdueAssignment(
         },
         {
           idempotencyKey: `overdue_1d_sup:${row.assignmentId}`,
-          skipEmail: options.skipEmail,
+          skipEmail: skipEscalationEmail,
         },
       );
+      options.digestCollector?.addMany(supervisorUserIds, {
+        assignmentId: row.assignmentId,
+        employeeId: row.employeeId,
+        employeeName: empName,
+        courseId: row.courseId,
+        courseTitle: row.courseTitle,
+        dueDate: row.dueDate,
+        daysOverdue: 1,
+        escalationRole: 'supervisor',
+      });
     }
 
     if (directManagerUserIds.length > 0) {
@@ -234,9 +249,19 @@ export async function processDueAndOverdueAssignment(
         },
         {
           idempotencyKey: `overdue_1d_mgr:${row.assignmentId}`,
-          skipEmail: options.skipEmail,
+          skipEmail: skipEscalationEmail,
         },
       );
+      options.digestCollector?.addMany(directManagerUserIds, {
+        assignmentId: row.assignmentId,
+        employeeId: row.employeeId,
+        employeeName: empName,
+        courseId: row.courseId,
+        courseTitle: row.courseTitle,
+        dueDate: row.dueDate,
+        daysOverdue: 1,
+        escalationRole: 'manager',
+      });
     }
   }
 
@@ -311,9 +336,19 @@ export async function processDueAndOverdueAssignment(
         },
         {
           idempotencyKey: `overdue_3d_mgr:${row.assignmentId}`,
-          skipEmail: options.skipEmail,
+          skipEmail: skipEscalationEmail,
         },
       );
+      options.digestCollector?.addMany(mgrUserIds, {
+        assignmentId: row.assignmentId,
+        employeeId: row.employeeId,
+        employeeName: empName,
+        courseId: row.courseId,
+        courseTitle: row.courseTitle,
+        dueDate: row.dueDate,
+        daysOverdue: 3,
+        escalationRole: 'manager',
+      });
     }
   }
 
@@ -340,23 +375,78 @@ export async function processDueAndOverdueAssignment(
         },
         {
           idempotencyKey: `overdue_7d_admin:${row.assignmentId}`,
-          skipEmail: options.skipEmail,
+          skipEmail: skipEscalationEmail,
         },
       );
+      options.digestCollector?.addMany(admins, {
+        assignmentId: row.assignmentId,
+        employeeId: row.employeeId,
+        employeeName: empName,
+        courseId: row.courseId,
+        courseTitle: row.courseTitle,
+        dueDate: row.dueDate,
+        daysOverdue: 7,
+        escalationRole: 'admin',
+      });
     }
   }
 }
 
-export async function runDueAndOverdueNotifications(): Promise<void> {
-  const todayUtc = startOfUtcDay(new Date());
+export async function runDueAndOverdueNotifications(
+  options: { skipEmail?: boolean; todayUtc?: number } = {},
+): Promise<{ digestRecipients: number; digestItems: number }> {
+  const todayUtc = options.todayUtc ?? startOfUtcDay(new Date());
+  const todayYmd = new Date(todayUtc).toISOString().slice(0, 10);
   const [rows, adminUserIds] = await Promise.all([
     getDueAndOverdueAssignmentRows(),
     getSuperAdminUserIds(),
   ]);
 
+  const digestCollector = new OverdueDigestCollector();
+
   for (const row of rows) {
-    await processDueAndOverdueAssignment(row, todayUtc, { adminUserIds });
+    await processDueAndOverdueAssignment(row, todayUtc, {
+      adminUserIds,
+      digestCollector,
+      skipEmail: options.skipEmail,
+    });
   }
+
+  const digestEntries = digestCollector.entries();
+  let digestItems = 0;
+  for (const [, items] of digestEntries) {
+    digestItems += items.length;
+  }
+
+  if (digestEntries.length > 0) {
+    const results = await Promise.allSettled(
+      digestEntries.map(([recipientUserId, items]) =>
+        notificationsService.sendOverdueDigestEmail(recipientUserId, items, {
+          idempotencyKey: `overdue_digest:${recipientUserId}:${todayYmd}`,
+          skipEmail: options.skipEmail,
+        }),
+      ),
+    );
+
+    const failures = results.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (failures.length > 0) {
+      logger.error(
+        {
+          failed: failures.length,
+          total: digestEntries.length,
+          reasons: failures.map((failure) => failure.reason),
+        },
+        'Some overdue digest emails failed',
+      );
+    }
+  }
+
+  return {
+    digestRecipients: digestEntries.length,
+    digestItems,
+  };
 }
 
 /**

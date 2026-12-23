@@ -9,7 +9,7 @@ const envVarsSchema = z.object({
     .default('development'),
   PORT: z.preprocess(
     (val) => (typeof val === 'string' ? parseInt(val, 10) : val),
-    z.number().default(8000),
+    z.number().default(8001),
   ),
   DATABASE_URL: z.string(),
   BETTER_AUTH_SECRET: z.string(),
@@ -80,7 +80,7 @@ const config = {
     new Set(
       [
         envVars.FRONTEND_BASE_URL,
-        'http://localhost:3001',
+        'http://localhost:3000',
         'http://127.0.0.1:3000',
         'https://lms.baysics.app',
         'https://www.lms.baysics.app',

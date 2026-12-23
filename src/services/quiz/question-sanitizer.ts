@@ -177,6 +177,21 @@ export function sanitizeAndValidateQuestions(
 
         if (!en && !es) continue;
 
+        // The same option twice makes the question unanswerable; keep the
+        // first, and let it stand in if the duplicate was the correct one.
+        const isCorrect =
+          Boolean(candidateId) &&
+          (candidateId === rawCorrectId ||
+            Boolean(rawCorrectId?.includes(candidateId)));
+        const labelKey = normalizeText(en || es);
+        const earlier = sanitizedChoices.find(
+          (s) => normalizeText(s.label.en || s.label.es) === labelKey,
+        );
+        if (earlier) {
+          if (isCorrect) correctChoiceId = earlier.id;
+          continue;
+        }
+
         const choiceId = crypto.randomUUID();
         sanitizedChoices.push({
           id: choiceId,
@@ -186,12 +201,7 @@ export function sanitizeAndValidateQuestions(
           },
         });
 
-        if (
-          candidateId &&
-          (candidateId === rawCorrectId || rawCorrectId?.includes(candidateId))
-        ) {
-          correctChoiceId = choiceId;
-        }
+        if (isCorrect) correctChoiceId = choiceId;
       }
 
       // Multiple choice questions strictly require at least 2 non-empty choices
@@ -242,4 +252,84 @@ export function sanitizeAndValidateQuestions(
   }
 
   return validQuestions;
+}
+
+// Words that carry no meaning of their own, so two questions are not judged
+// alike just because both say "what should you do".
+const STOP_WORDS = new Set(
+  (
+    'a an the and or but of to in on at for with by from as is are was were be ' +
+    'been it its this that these those which what when where who whom why how ' +
+    'do does did you your yours we our they their he she his her i me my ' +
+    'should would could can will must may might not no if then than so ' +
+    'answer steps step correct following'
+  ).split(' '),
+);
+
+function normalizeText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function contentWords(text: string): Set<string> {
+  return new Set(
+    normalizeText(text)
+      .split(' ')
+      .filter((w) => w.length > 1 && !STOP_WORDS.has(w)),
+  );
+}
+
+/** Share of words two texts have in common (Jaccard index, 0 to 1). */
+function similarity(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let shared = 0;
+  for (const w of a) if (b.has(w)) shared++;
+  return shared / (a.size + b.size - shared);
+}
+
+/**
+ * One line describing a question: its prompt plus its correct answer, or its
+ * steps for a sequence. Sequence prompts are nearly always "Arrange the steps
+ * in order", so the steps are what tell two of them apart. The frontend sends
+ * existing questions in this same shape.
+ */
+export function questionFingerprint(q: QuizQuestion): string {
+  const prompt =
+    q.prompt?.en || q.prompt?.es || q.question?.en || q.question?.es || '';
+  if (q.type === 'sequence') {
+    const steps = (q.sequenceItems ?? []).map(
+      (s) => s.label?.en || s.label?.es || '',
+    );
+    return `${prompt} Steps: ${steps.join('; ')}`;
+  }
+  const correct = (q.choices ?? []).find((c) => c.id === q.correctChoiceId);
+  const answer = correct?.label?.en || correct?.label?.es || '';
+  return answer ? `${prompt} Answer: ${answer}` : prompt;
+}
+
+/** Above this share of common words, two questions count as the same one. */
+const DUPLICATE_THRESHOLD = 0.6;
+
+/**
+ * Drops generated questions that repeat a question already in the quiz, or
+ * another question in the same batch, even when reworded.
+ */
+export function dropNearDuplicateQuestions(
+  questions: QuizQuestion[],
+  existing: string[] = [],
+): { kept: QuizQuestion[]; removed: number } {
+  const seen = existing.map(contentWords).filter((w) => w.size > 0);
+  const kept: QuizQuestion[] = [];
+  for (const q of questions) {
+    const words = contentWords(questionFingerprint(q));
+    if (seen.some((s) => similarity(s, words) >= DUPLICATE_THRESHOLD)) {
+      continue;
+    }
+    seen.push(words);
+    kept.push(q);
+  }
+  return { kept, removed: questions.length - kept.length };
 }

@@ -11,11 +11,15 @@ import {
   extractProcedureContext,
   extractChapterContext,
 } from './context-extractor.ts';
-import { sanitizeAndValidateQuestions } from './question-sanitizer.ts';
+import {
+  sanitizeAndValidateQuestions,
+  dropNearDuplicateQuestions,
+} from './question-sanitizer.ts';
 import {
   callOpenAiCompatible,
   buildQuizSystemPrompt,
   buildChapterQuizSystemPrompt,
+  buildAlreadyAskedSection,
 } from './quiz-ai-prompt.ts';
 
 // Re-export types and schemas for controllers and consumers
@@ -26,12 +30,34 @@ export {
 } from './context-extractor.ts';
 export { sanitizeAndValidateQuestions } from './question-sanitizer.ts';
 
+/** Every question the AI wrote repeated one the quiz already has. */
+function noNewQuestionsError(): ApiError {
+  return new ApiError(
+    'The AI could only produce questions that repeat existing ones. The content may not have enough new material for more questions.',
+    422,
+    true,
+    '',
+    { code: 'NO_NEW_QUESTIONS' },
+  );
+}
+
+/** Adds a note about removed repeats to the advisory shown to the admin. */
+function withDuplicateNote(
+  advisory: string | null,
+  removed: number,
+): string | null {
+  if (removed === 0) return advisory;
+  const note = `${removed} question(s) were removed because they repeated existing or other generated questions.`;
+  return advisory ? `${advisory} ${note}` : note;
+}
+
 /**
  * Generates a high quality bilingual quiz from procedure context.
  */
 export async function generateQuizFromProcedure(
   procedure: ProcedureContextInput,
   configInput?: QuizGenerationConfig,
+  existingQuestions: string[] = [],
 ): Promise<GeneratedQuizResult> {
   const hasBlocksOrIngredients =
     (procedure.blocks && procedure.blocks.length > 0) ||
@@ -109,7 +135,7 @@ export async function generateQuizFromProcedure(
   finalTotal = Math.min(10, Math.max(2, finalTotal));
 
   const systemPrompt = buildQuizSystemPrompt(finalTotal, finalMcq, finalSeq);
-  const userPrompt = `PROCEDURE CONTEXT:\n"""\n${contextText}\n"""\n\nGenerate the bilingual quiz now according to the exact requested breakdown (${finalMcq} multiple_choice, ${finalSeq} sequence).`;
+  const userPrompt = `PROCEDURE CONTEXT:\n"""\n${contextText}\n"""${buildAlreadyAskedSection(existingQuestions)}\n\nGenerate the bilingual quiz now according to the exact requested breakdown (${finalMcq} multiple_choice, ${finalSeq} sequence).`;
 
   let rawJsonResponse: string;
   try {
@@ -159,9 +185,14 @@ export async function generateQuizFromProcedure(
     .trim()
     .slice(0, 150);
 
-  const validatedQuestions = sanitizeAndValidateQuestions(parsed.questions, {
+  const sanitized = sanitizeAndValidateQuestions(parsed.questions, {
     allowSequence: finalSeq > 0,
   });
+  const { kept: validatedQuestions, removed: duplicatesRemoved } =
+    dropNearDuplicateQuestions(sanitized, existingQuestions);
+  if (validatedQuestions.length < 2 && duplicatesRemoved > 0) {
+    throw noNewQuestionsError();
+  }
 
   // Enforce internal limits: Min 2, Max 10
   if (validatedQuestions.length < 2) {
@@ -187,7 +218,7 @@ export async function generateQuizFromProcedure(
     nameEn,
     nameEs,
     questions: finalQuestions,
-    advisory,
+    advisory: withDuplicateNote(advisory, duplicatesRemoved),
   };
 }
 
@@ -197,6 +228,7 @@ export async function generateQuizFromProcedure(
 export async function generateQuizFromChapter(
   chapter: ChapterContextInput,
   configInput?: QuizGenerationConfig,
+  existingQuestions: string[] = [],
 ): Promise<GeneratedQuizResult> {
   const { contextText, methodStepsCount, hasAttachmentText } =
     await extractChapterContext(chapter);
@@ -275,7 +307,7 @@ export async function generateQuizFromChapter(
     chapter.courseName,
     chapter.chapterNumber,
   );
-  const userPrompt = `CHAPTER CONTEXT:\n"""\n${contextText}\n"""\n\nGenerate the bilingual quiz now according to the exact requested breakdown (${finalMcq} multiple_choice, ${finalSeq} sequence).`;
+  const userPrompt = `CHAPTER CONTEXT:\n"""\n${contextText}\n"""${buildAlreadyAskedSection(existingQuestions)}\n\nGenerate the bilingual quiz now according to the exact requested breakdown (${finalMcq} multiple_choice, ${finalSeq} sequence).`;
 
   logger.info(
     {
@@ -333,9 +365,14 @@ export async function generateQuizFromChapter(
     .trim()
     .slice(0, 150);
 
-  const validatedQuestions = sanitizeAndValidateQuestions(parsed.questions, {
+  const sanitized = sanitizeAndValidateQuestions(parsed.questions, {
     allowSequence: finalSeq > 0,
   });
+  const { kept: validatedQuestions, removed: duplicatesRemoved } =
+    dropNearDuplicateQuestions(sanitized, existingQuestions);
+  if (validatedQuestions.length < 2 && duplicatesRemoved > 0) {
+    throw noNewQuestionsError();
+  }
 
   // Enforce internal limits: Min 2, Max 10
   if (validatedQuestions.length < 2) {
@@ -361,6 +398,6 @@ export async function generateQuizFromChapter(
     nameEn,
     nameEs,
     questions: finalQuestions,
-    advisory,
+    advisory: withDuplicateNote(advisory, duplicatesRemoved),
   };
 }

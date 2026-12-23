@@ -37,6 +37,15 @@ export interface GeneratedQuizResult {
   advisory?: string | null | undefined;
 }
 
+/**
+ * Questions already in the quiz, so the AI can avoid repeating them. Each is
+ * one line of text: the prompt plus its answer or steps (see quiz-editor).
+ */
+const existingQuestionsSchema = z
+  .array(z.string().trim().max(1000))
+  .max(30)
+  .optional();
+
 export const generateChapterQuizInputSchema = z
   .object({
     chapterId: z.string().uuid().optional(),
@@ -57,6 +66,7 @@ export const generateChapterQuizInputSchema = z
           .default([]),
       })
       .optional(),
+    existingQuestions: existingQuestionsSchema,
     config: z
       .object({
         totalQuestions: z.number().int().min(2).max(10).optional(),
@@ -105,6 +115,7 @@ export const generateQuizInputSchema = z
           .default([]),
       })
       .optional(),
+    existingQuestions: existingQuestionsSchema,
     config: z
       .object({
         totalQuestions: z.number().int().min(2).max(10).optional(),

@@ -7,6 +7,7 @@ import {
   sql,
   count,
   ilike,
+  lte,
   or,
   ne,
 } from 'drizzle-orm';
@@ -18,6 +19,7 @@ import { db } from '../../db/client.ts';
 import {
   procedures,
   procedureReviews,
+  procedureRevisionHistory,
   type ProcedureStatus,
 } from '../../db/index.ts';
 
@@ -44,6 +46,8 @@ export async function listProcedures(
     search?: string | undefined;
     includeBody?: boolean | undefined;
     employeeId?: string | undefined;
+    /** Supervisors see every active promo regardless of their stations. */
+    viewerIsSupervisor?: boolean | undefined;
   } = {},
   page: number = 1,
   limit: number = 10,
@@ -87,16 +91,30 @@ export async function listProcedures(
         )}]`
       : undefined;
 
+    // Promo dishes target the stations picked in the promo config (the
+    // procedure's linked `station_ids`): employees only see a station-targeted
+    // promo when one of their stations overlaps. `everyone` (or no stations
+    // selected) keeps them kitchen-wide, and every supervisor sees all promos
+    // regardless of station.
+    const promoVisibleToViewer = filter.viewerIsSupervisor
+      ? sql`true`
+      : sql`(
+          ${procedures.promoAudience} = 'everyone'
+          OR coalesce(array_length(${procedures.stationIds}, 1), 0) = 0
+          ${stationMatch ? sql`OR ${stationMatch}` : sql``}
+        )`;
+    const promoVisibility = sql`(${procedures.isPromo} = true AND ${promoVisibleToViewer})`;
+
     if (filter.scope === 'promos') {
-      // Active promo dishes are visible kitchen-wide for all staff
-      conditions.push(sql`${procedures.isPromo} = true`);
+      conditions.push(promoVisibility);
     } else {
       // Visibility is controlled per procedure:
       //  - General (no stationIds) → visible to every employee, no course gate.
       //  - Station-specific → only employees whose stations overlap, and once
       //    the procedure is linked to a course, only after completing that
       //    course. If it has no linked course yet, station match is enough.
-      //  - Promo dishes remain visible kitchen-wide.
+      //  - Promo dishes → employees at the promo's selected stations, plus all
+      //    supervisors; course completion does not gate an active promo.
       //  - Explicit assignUsers never grant visibility.
       const linkedChapterCondition = sql`(
         tc.procedure_id = ${procedures.id}
@@ -129,7 +147,7 @@ export async function listProcedures(
       )`;
 
       const visibilityMatches: SQL[] = [
-        sql`${procedures.isPromo} = true`,
+        promoVisibility,
         sql`${procedures.isPromo} = false AND coalesce(array_length(${procedures.stationIds}, 1), 0) = 0`,
       ];
       if (stationMatch) {
@@ -264,14 +282,64 @@ export async function listProcedures(
     const reviewedByProcedure = new Map(
       reviewRows.map((review) => [review.procedureId, review.reviewedRevision]),
     );
+
+    // No explicit review row yet: everything published before the employee
+    // account existed is new to them, not an "update" to review. Treat the
+    // latest revision created before their account as their baseline.
+    const unresolvedIds = rows
+      .filter(
+        (row) =>
+          !reviewedByProcedure.has(row.proc.id) &&
+          (row.proc.contentRevision ?? 1) > 1,
+      )
+      .map((row) => row.proc.id);
+    const baselineByProcedure = new Map<string, number>();
+    let employeeCreatedAt: Date | null = null;
+    if (unresolvedIds.length > 0) {
+      const [employeeRow] = await db
+        .select({ createdAt: employees.createdAt })
+        .from(employees)
+        .where(eq(employees.id, filter.employeeId))
+        .limit(1);
+      employeeCreatedAt = employeeRow?.createdAt ?? null;
+      if (employeeCreatedAt) {
+        const historyRows = await db
+          .select({
+            procedureId: procedureRevisionHistory.procedureId,
+            revision: procedureRevisionHistory.revision,
+          })
+          .from(procedureRevisionHistory)
+          .where(
+            and(
+              inArray(procedureRevisionHistory.procedureId, unresolvedIds),
+              lte(procedureRevisionHistory.createdAt, employeeCreatedAt),
+            ),
+          );
+        for (const historyRow of historyRows) {
+          const currentBaseline =
+            baselineByProcedure.get(historyRow.procedureId) ?? 1;
+          if (historyRow.revision > currentBaseline) {
+            baselineByProcedure.set(
+              historyRow.procedureId,
+              historyRow.revision,
+            );
+          }
+        }
+      }
+    }
+
     for (const [i, row] of rows.entries()) {
       const reviewedRevision = reviewedByProcedure.get(row.proc.id);
       const procedure = mapped[i];
-      if (procedure) {
-        procedure.hasUnreviewedChanges =
-          reviewedRevision !== undefined
-            ? (row.proc.contentRevision ?? 1) > reviewedRevision
-            : (row.proc.contentRevision ?? 1) > 1;
+      if (!procedure) continue;
+      const currentRevision = row.proc.contentRevision ?? 1;
+      if (reviewedRevision !== undefined) {
+        procedure.hasUnreviewedChanges = currentRevision > reviewedRevision;
+      } else if (!employeeCreatedAt) {
+        procedure.hasUnreviewedChanges = false;
+      } else {
+        const baselineRevision = baselineByProcedure.get(row.proc.id) ?? 1;
+        procedure.hasUnreviewedChanges = currentRevision > baselineRevision;
       }
     }
   }

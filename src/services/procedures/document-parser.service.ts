@@ -1,6 +1,6 @@
-import pdfParse from 'pdf-parse';
-import mammoth from 'mammoth';
 import ApiError from '../../shared/utils/ApiError.ts';
+import { extractDocxMarkdown } from './html-markdown.ts';
+import { extractPdfMarkdown } from './pdf-markdown.ts';
 
 const SUPPORTED_EXTENSIONS = ['.pdf', '.docx', '.csv', '.txt'];
 
@@ -14,8 +14,9 @@ const SUPPORTED_MIME_TYPES = new Set([
 ]);
 
 /**
- * Extracts raw textual content from an uploaded document buffer.
- * Supports PDF, DOCX, CSV, TXT, and Markdown.
+ * Extracts the content of an uploaded document buffer as text for the AI.
+ * PDF and DOCX come back as Markdown so tables, lists and headings survive;
+ * CSV, TXT and Markdown are passed through as they are.
  */
 export async function extractDocumentText(
   file: Express.Multer.File,
@@ -45,11 +46,9 @@ export async function extractDocumentText(
 
   try {
     if (isPdf) {
-      const pdfData = await pdfParse(file.buffer);
-      extractedText = pdfData.text || '';
+      extractedText = await extractPdfMarkdown(file.buffer);
     } else if (isDocx) {
-      const result = await mammoth.extractRawText({ buffer: file.buffer });
-      extractedText = result.value || '';
+      extractedText = await extractDocxMarkdown(file.buffer);
     } else if (isCsv || isText) {
       extractedText = file.buffer.toString('utf-8');
     } else {

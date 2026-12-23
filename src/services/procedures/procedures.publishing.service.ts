@@ -88,8 +88,11 @@ export async function updateProcedurePromo(
       ...(input.assignUsers !== undefined && {
         assignUsers: input.isPromo ? input.assignUsers : null,
       }),
+      // Station targeting reuses procedures.station_ids (the same stations
+      // picked in the promo modal / procedure Access step).
       ...(input.stationIds !== undefined && {
         stationIds: input.stationIds.length > 0 ? input.stationIds : null,
+        showInListing: input.stationIds.length === 0,
       }),
     })
     .where(eq(procedures.id, id));

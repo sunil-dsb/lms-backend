@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   notifications,
@@ -17,6 +17,10 @@ import {
 import { sendEmail } from '../../shared/utils/EmailClient.ts';
 import { EMAIL_TEMPLATES } from '../../templates/emails/registry.ts';
 import { logger } from '../../config/logger.ts';
+import {
+  buildOverdueDigestEmail,
+  type OverdueDigestItem,
+} from './overdue-digest.ts';
 
 export interface NotificationPayload {
   title: string;
@@ -339,7 +343,8 @@ export async function broadcastPromo({
  * Shared by the procedure save paths (create / edit / promo config) and the
  * promo-start cron so every route targets the same people:
  *  - `promoAudience === 'everyone'`, or no stations selected → all active staff;
- *  - otherwise → active employees at the promo's stations.
+ *  - otherwise → active employees at the promo's stations, plus all active
+ *    supervisors (who always see every promo).
  * Promo assignment is not stored here: regular assignUsers is independent and
  * only marks the procedure as directly assigned for eligible staff.
  */
@@ -373,10 +378,13 @@ export async function notifyPromoAudience({
       .where(
         and(
           eq(employees.status, 'active'),
-          sql`${employees.stationIds} && ARRAY[${sql.join(
-            stationIdsArr.map((sid) => sql`${sid}::uuid`),
-            sql`, `,
-          )}]`,
+          or(
+            eq(employees.role, 'supervisor'),
+            sql`${employees.stationIds} && ARRAY[${sql.join(
+              stationIdsArr.map((sid) => sql`${sid}::uuid`),
+              sql`, `,
+            )}]`,
+          ),
         ),
       );
   }
@@ -446,4 +454,101 @@ export async function getLocationManagerUserIds(
   return rows
     .map((r) => r.userId)
     .filter((id): id is string => Boolean(id) && id !== excludeUserId);
+}
+
+/**
+ * Sends a single batched overdue-training summary email to a supervisor,
+ * manager, or super_admin. Respects user notification preferences and logs
+ * delivery with an idempotency key so same-day cron re-runs never duplicate.
+ */
+export async function sendOverdueDigestEmail(
+  userId: string,
+  items: OverdueDigestItem[],
+  options: {
+    idempotencyKey?: string | undefined;
+    skipEmail?: boolean | undefined;
+  } = {},
+): Promise<{
+  sent: boolean;
+  reason?:
+    | 'empty'
+    | 'skip_email'
+    | 'category_disabled'
+    | 'channel_disabled'
+    | 'idempotent'
+    | 'no_email'
+    | 'send_failed';
+}> {
+  if (items.length === 0) return { sent: false, reason: 'empty' };
+  if (options.skipEmail) return { sent: false, reason: 'skip_email' };
+
+  const prefs = await getPreferences(userId);
+  if (!prefs.courseNotifications) {
+    return { sent: false, reason: 'category_disabled' };
+  }
+  if (!prefs.channelEmail) {
+    return { sent: false, reason: 'channel_disabled' };
+  }
+
+  const idempotencyKey = options.idempotencyKey;
+  if (idempotencyKey) {
+    const [existingLog] = await db
+      .select({ id: notificationDeliveryLogs.id })
+      .from(notificationDeliveryLogs)
+      .where(eq(notificationDeliveryLogs.idempotencyKey, idempotencyKey))
+      .limit(1);
+    if (existingLog) {
+      return { sent: false, reason: 'idempotent' };
+    }
+  }
+
+  const [recipient] = await db
+    .select({ email: user.email, name: user.name })
+    .from(user)
+    .where(eq(user.id, userId))
+    .limit(1);
+
+  if (!recipient?.email) {
+    return { sent: false, reason: 'no_email' };
+  }
+
+  const rendered = buildOverdueDigestEmail(items, recipient);
+  if (!rendered) {
+    return { sent: false, reason: 'empty' };
+  }
+
+  const result = await sendEmail({
+    to: recipient.email,
+    subject: rendered.subject,
+    html: rendered.html,
+    text: rendered.text,
+  });
+
+  if (!result.ok) {
+    logger.error(
+      {
+        userId,
+        email: recipient.email,
+        count: items.length,
+        error: result.error,
+      },
+      'Overdue digest email failed',
+    );
+  }
+
+  if (idempotencyKey) {
+    await db
+      .insert(notificationDeliveryLogs)
+      .values({
+        idempotencyKey,
+        userId,
+        channel: 'email',
+        status: result.ok ? 'sent' : 'failed',
+        error: result.error ?? null,
+        sentAt: result.ok ? new Date() : null,
+      })
+      .onConflictDoNothing();
+  }
+
+  return result.ok ? { sent: true } : { sent: false, reason: 'send_failed' };
 }

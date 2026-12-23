@@ -58,10 +58,9 @@ export const procedures = pgTable(
       .default('station')
       .notNull(),
     // Promo run window start — the dish stays out of the Promo section until
-    // this instant (no value = active immediately). Promo visibility itself
-    // reuses the existing `assignUsers` employee list: when `is_promo` is
-    // true, only employees whose id is in `assign_users` see the dish in
-    // their Promo section.
+    // this instant (no value = active immediately). Promo visibility targets
+    // the procedure's linked `station_ids`: employees at those stations see
+    // the promo, while every supervisor sees every active promo.
     promoStartsAt: timestamp('promo_starts_at', { withTimezone: true }),
     createdBy: text('created_by').references(() => user.id, {
       onDelete: 'set null',

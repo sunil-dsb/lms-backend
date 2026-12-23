@@ -266,6 +266,7 @@ export const generateQuizFromProcedure = catchAsync(
     const result = await quizAiService.generateQuizFromProcedure(
       procedureInput,
       parsed.data.config,
+      parsed.data.existingQuestions,
     );
 
     res
@@ -334,6 +335,7 @@ export const generateQuizFromChapter = catchAsync(
     const result = await quizAiService.generateQuizFromChapter(
       chapterInput,
       parsed.data.config,
+      parsed.data.existingQuestions,
     );
 
     res

@@ -300,14 +300,29 @@ function normalizeProcedureBlocks(rawBlocks?: ExtractedBlockRaw[]): {
         case 'text':
         default: {
           if (b.body?.en || b.body?.es) {
-            blocks.push({
-              id,
-              kind: 'text',
-              body: {
-                en: (b.body.en || b.body.es || 'Content').trim(),
-                es: (b.body.es || b.body.en || 'Contenido').trim(),
-              },
-            });
+            const en = (b.body.en || b.body.es || 'Content').trim();
+            const es = (b.body.es || b.body.en || 'Contenido').trim();
+            // Paragraphs joined by a blank line would render as one dotted
+            // list, so give each its own block. Only when both languages
+            // split the same way, so the two never go out of step.
+            const paragraphs = (s: string) =>
+              s
+                .split(/\n\s*\n/)
+                .map((p) => p.trim())
+                .filter(Boolean);
+            const enParts = paragraphs(en);
+            const esParts = paragraphs(es);
+            if (enParts.length > 1 && enParts.length === esParts.length) {
+              enParts.forEach((part, i) => {
+                blocks.push({
+                  id: `${id}-p${i + 1}`,
+                  kind: 'text',
+                  body: { en: part, es: esParts[i] ?? part },
+                });
+              });
+            } else {
+              blocks.push({ id, kind: 'text', body: { en, es } });
+            }
           }
           break;
         }
@@ -338,6 +353,7 @@ function normalizeProcedureBlocks(rawBlocks?: ExtractedBlockRaw[]): {
 
 interface OpenAiChatCompletionResponse {
   choices?: Array<{
+    finish_reason?: string;
     message?: {
       content?: string;
     };
@@ -404,6 +420,17 @@ async function callOpenAiCompatible(
   }
 
   const data = (await response.json()) as OpenAiChatCompletionResponse;
+  // The model ran out of output room: the JSON is cut off and cannot be
+  // parsed. Say so, instead of reporting an invalid response.
+  if (data.choices?.[0]?.finish_reason === 'length') {
+    throw new ApiError(
+      'The document is too long to import in one go. Split it into smaller files and try again.',
+      422,
+      true,
+      '',
+      { code: 'DOCUMENT_TOO_LONG' },
+    );
+  }
   const content = data.choices?.[0]?.message?.content;
   if (!content) {
     throw new Error('No content returned in OpenAI response choices');
@@ -442,6 +469,17 @@ PRIMARY MANDATE — ZERO CONTENT FABRICATION / STRICT FAITHFULNESS:
 4. If no safety warnings or alerts are in the input text, DO NOT output a "warning" block.
 5. If no checklists are in the input text, DO NOT output a "checklist" block.
 6. If no tables are in the input text, DO NOT output a "table" block.
+
+INPUT FORMAT AND STRUCTURE MAPPING:
+PDF and Word uploads arrive as Markdown that mirrors the original layout. Keep that structure, in the same order:
+- "# " line (the document title): use it for "titleEn" / "titleEs". Do NOT repeat it as a block.
+- "## " and "### " lines (section titles): "heading" blocks with level 2 and 3.
+- Markdown table ("| a | b |" rows under a "| --- |" line): exactly ONE "table" block with the same headers, the same number of columns and every row in order. A two-column table such as "Do | Don't" stays one table; never split its columns into separate lists or blocks.
+- Numbered list ("1.", "2.", ...): ONE "method" block with one step per list item, in order.
+- Bullet list ("- " items): ONE "text" block with each item on its own line, separated by a single "\\n", without the "- " markers.
+- Any other paragraph (paragraphs are separated by a blank line): its OWN "text" block. Never merge two paragraphs into one block, and never put line breaks inside a paragraph.
+- A link written as "label (https://...)" keeps the address in brackets after the label.
+Plain text without Markdown structure (for example a TXT or CSV upload) is also possible; then use the block rules below.
 
 DOCUMENT CONTENT VALIDITY CHECK:
 Verify whether the input document contains legitimate operational, instructional, or procedural content (e.g., recipes, preparation steps, SOPs, onboarding, equipment guides, food safety, cleaning rules, or operational tasks).
@@ -485,7 +523,7 @@ SUPPORTED BLOCK SCHEMAS (use ONLY the block types that match the document conten
   Use "text" for any unnumbered sentence, note, policy, or text that does not have explicit step numbers.
   { "id": string, "kind": "text", "body": { "en": string, "es": string } }
 - Method (ONLY for explicitly numbered or sequential step-by-step instructions):
-  Use "method" ONLY when the document explicitly has numbered steps (e.g., "1.", "2."), "Step X:" labels, or multiple sequential steps. NEVER use "method" for a plain sentence or single unnumbered phrase.
+  Use "method" ONLY when the document explicitly has numbered steps (e.g., "1.", "2."), "Step X:" labels, or multiple sequential steps. NEVER use "method" for a plain sentence or single unnumbered phrase. Each numbered list in the document is its own "method" block.
   { "id": string, "kind": "method", "steps": [{ "id": string, "body": { "en": string, "es": string } }] }
 - Heading (use for section titles and topic headers in the document, e.g. "Preparation", "Taste & Adjust", "Plating", "Storage", "Equipment"):
   When the document contains section headers introducing or dividing steps, policies, or topics, preserve each as a "heading" block (level 2) immediately before the corresponding content or method steps. Do not discard or drop section titles.
@@ -553,7 +591,30 @@ Expected output:
     }
   ]
 }
-Notice that NO extra unmentioned steps, ingredients, or warnings were fabricated.`;
+Notice that NO extra unmentioned steps, ingredients, or warnings were fabricated.
+
+Example 3 — Markdown with a section, a bullet list and a table ("es" values shortened here; always write full Spanish):
+Input:
+"# Kitchen Closing Safety
+
+## Before you leave
+
+Always do these:
+
+- Turn off the grill.
+- Lock the back door.
+
+| Do | Don't |
+| --- | --- |
+| Wipe prep tables | Leave knives in the sink |"
+Expected "blocks":
+[
+  { "id": "blk-1", "kind": "heading", "level": 2, "text": { "en": "Before you leave", "es": "Antes de salir" } },
+  { "id": "blk-2", "kind": "text", "body": { "en": "Always do these:", "es": "..." } },
+  { "id": "blk-3", "kind": "text", "body": { "en": "Turn off the grill.\\nLock the back door.", "es": "...\\n..." } },
+  { "id": "blk-4", "kind": "table", "headers": [{ "en": "Do", "es": "Hacer" }, { "en": "Don't", "es": "No hacer" }], "rows": [[{ "en": "Wipe prep tables", "es": "..." }, { "en": "Leave knives in the sink", "es": "..." }]] }
+]
+Notice that the "# " title became "titleEn" and is not repeated as a block, the paragraph and the bullet list are separate "text" blocks, and the table stays one table.`;
 
   // Truncate document if exceedingly large to stay comfortably within context
   const maxChars = 80000;
@@ -571,10 +632,11 @@ Notice that NO extra unmentioned steps, ingredients, or warnings were fabricated
         { role: 'system', content: systemPrompt },
         {
           role: 'user',
-          content: `SOURCE DOCUMENT TEXT TO EXTRACT:\n"""\n${contentToAnalyze}\n"""`,
+          content: `SOURCE DOCUMENT TO EXTRACT (Markdown or plain text):\n"""\n${contentToAnalyze}\n"""`,
         },
       ]);
     } catch (err: unknown) {
+      if (err instanceof ApiError) throw err;
       lastError = err;
       logger.warn(
         `OpenAI/OpenRouter call failed: ${err instanceof Error ? err.message : String(err)}.`,
