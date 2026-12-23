@@ -258,8 +258,9 @@ export async function generateUniqueSlug(base: string): Promise<string> {
 }
 
 /** Validate a list of employee ids: every id must exist and point at an
- *  employee-role row. Shared by the generic `assignUsers` list and the promo
- *  employee list so both go through the same existence + role checks. */
+ *  employee- or supervisor-role row. Shared by the generic `assignUsers` list
+ *  and the promo employee list so both go through the same existence + role
+ *  checks. */
 export async function assertValidAssignedEmployees(
   ids: string[],
 ): Promise<void> {
@@ -283,11 +284,13 @@ export async function assertValidAssignedEmployees(
     );
   }
 
-  const invalidRoles = assigned.filter((a) => a.role !== 'employee');
+  const invalidRoles = assigned.filter(
+    (a) => a.role !== 'employee' && a.role !== 'supervisor',
+  );
   if (invalidRoles.length > 0) {
     throw Object.assign(
       new ApiError(
-        'Only users with the employee role can be assigned to procedures',
+        'Only employees and supervisors can be assigned to procedures',
         400,
       ),
       { errorCode: 'INVALID_ASSIGNED_USER_ROLE' },

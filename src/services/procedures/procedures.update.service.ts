@@ -169,11 +169,13 @@ export async function updateProcedure(
         { errorCode: 'ASSIGNED_USER_NOT_FOUND' },
       );
     }
-    const invalidRoles = assigned.filter((a) => a.role !== 'employee');
+    const invalidRoles = assigned.filter(
+      (a) => a.role !== 'employee' && a.role !== 'supervisor',
+    );
     if (invalidRoles.length > 0) {
       throw Object.assign(
         new ApiError(
-          'Only users with the employee role can be assigned to procedures',
+          'Only employees and supervisors can be assigned to procedures',
           400,
         ),
         { errorCode: 'INVALID_ASSIGNED_USER_ROLE' },
