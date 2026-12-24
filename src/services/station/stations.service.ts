@@ -1,11 +1,11 @@
 import crypto from 'node:crypto';
-import { eq, count, ilike } from 'drizzle-orm';
+import { eq, count, ilike, sql } from 'drizzle-orm';
 import {
   formatPaginatedResult,
   type PaginatedResult,
 } from '../../shared/utils/pagination.ts';
 import { db } from '../../db/client.ts';
-import { stations } from '../../db/index.ts';
+import { stations, jobs, employees } from '../../db/index.ts';
 import ApiError from '../../shared/utils/ApiError.ts';
 import {
   recordAudit,
@@ -158,6 +158,33 @@ export async function deleteStation(
       errorCode: 'STATION_NOT_FOUND',
     });
   }
+
+  const [empRefs, jobRefs] = await Promise.all([
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(employees)
+      .where(sql`${id} = ANY(${employees.stationIds})`),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(jobs)
+      .where(sql`${id} = ANY(${jobs.stationIds})`),
+  ]);
+
+  const empCount = empRefs[0]?.c ?? 0;
+  const jobCount = jobRefs[0]?.c ?? 0;
+  if (empCount > 0 || jobCount > 0) {
+    const parts: string[] = [];
+    if (empCount > 0) parts.push(`${empCount} employee(s)`);
+    if (jobCount > 0) parts.push(`${jobCount} job role(s)`);
+    throw Object.assign(
+      new ApiError(
+        `Cannot delete: ${parts.join(' and ')} still reference this station.`,
+        409,
+      ),
+      { errorCode: 'STATION_IN_USE' },
+    );
+  }
+
   await db.delete(stations).where(eq(stations.id, id));
 
   await recordAudit({
