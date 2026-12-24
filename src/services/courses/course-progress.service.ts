@@ -403,6 +403,15 @@ export async function getTrainingProgress(
       coursesTotal: number;
       requiredDone: number;
       requiredTotal: number;
+      breakdown: {
+        complete: number;
+        overdue: number;
+        dueSoon: number;
+        inProgress: number;
+        notStarted: number;
+        startedOpen: number;
+        unstartedOpen: number;
+      };
       assignments: Array<{
         course: { id: string; titleEn: string; titleEs: string };
         dueDate: string;
@@ -428,9 +437,19 @@ export async function getTrainingProgress(
       peopleDone: number;
       peopleTotal: number;
       currentChapter: number | null;
+      nextDueDate: string | null;
       hasOverdue: boolean;
       hasDueSoon: boolean;
       hasStarted: boolean;
+      breakdown: {
+        complete: number;
+        overdue: number;
+        dueSoon: number;
+        inProgress: number;
+        notStarted: number;
+        startedOpen: number;
+        unstartedOpen: number;
+      };
     }
   >();
 
@@ -476,12 +495,36 @@ export async function getTrainingProgress(
         coursesTotal: 0,
         requiredDone: 0,
         requiredTotal: 0,
+        breakdown: {
+          complete: 0,
+          overdue: 0,
+          dueSoon: 0,
+          inProgress: 0,
+          notStarted: 0,
+          startedOpen: 0,
+          unstartedOpen: 0,
+        },
         assignments: [],
       };
       employeeMap.set(r.employeeId, empEntry);
     }
     empEntry.coursesTotal++;
-    if (isComplete) empEntry.coursesDone++;
+    if (isComplete) {
+      empEntry.coursesDone++;
+      empEntry.breakdown.complete++;
+    } else {
+      if (isStarted) empEntry.breakdown.startedOpen++;
+      else empEntry.breakdown.unstartedOpen++;
+      if (isOverdue) {
+        empEntry.breakdown.overdue++;
+      } else if (isDueSoon) {
+        empEntry.breakdown.dueSoon++;
+      } else if (isStarted) {
+        empEntry.breakdown.inProgress++;
+      } else {
+        empEntry.breakdown.notStarted++;
+      }
+    }
     if (r.isRequired) {
       empEntry.requiredTotal++;
       if (isComplete) empEntry.requiredDone++;
@@ -520,25 +563,51 @@ export async function getTrainingProgress(
         peopleDone: 0,
         peopleTotal: 0,
         currentChapter: null,
+        nextDueDate: null,
         hasOverdue: false,
         hasDueSoon: false,
         hasStarted: false,
+        breakdown: {
+          complete: 0,
+          overdue: 0,
+          dueSoon: 0,
+          inProgress: 0,
+          notStarted: 0,
+          startedOpen: 0,
+          unstartedOpen: 0,
+        },
       };
       courseMap.set(r.courseId, courseEntry);
     }
     courseEntry.peopleTotal++;
     if (isComplete) {
       courseEntry.peopleDone++;
+      courseEntry.breakdown.complete++;
     } else {
+      const dueISO = new Date(r.dueDate).toISOString();
+      if (!courseEntry.nextDueDate || dueISO < courseEntry.nextDueDate) {
+        courseEntry.nextDueDate = dueISO;
+      }
       if (r.currentChapterNumber) {
         courseEntry.currentChapter =
           courseEntry.currentChapter === null
             ? r.currentChapterNumber
             : Math.min(courseEntry.currentChapter, r.currentChapterNumber);
       }
-      if (isOverdue) courseEntry.hasOverdue = true;
-      if (isDueSoon) courseEntry.hasDueSoon = true;
-      if (isStarted) courseEntry.hasStarted = true;
+      if (isStarted) courseEntry.breakdown.startedOpen++;
+      else courseEntry.breakdown.unstartedOpen++;
+      if (isOverdue) {
+        courseEntry.hasOverdue = true;
+        courseEntry.breakdown.overdue++;
+      } else if (isDueSoon) {
+        courseEntry.hasDueSoon = true;
+        courseEntry.breakdown.dueSoon++;
+      } else if (isStarted) {
+        courseEntry.hasStarted = true;
+        courseEntry.breakdown.inProgress++;
+      } else {
+        courseEntry.breakdown.notStarted++;
+      }
     }
   }
 
@@ -586,7 +655,9 @@ export async function getTrainingProgress(
       hasOverdue,
       currentCourse: current ? current.course : null,
       currentChapter: current ? current.currentChapter : null,
+      nextDueDate: current ? new Date(current.dueDate).toISOString() : null,
       status,
+      breakdown: emp.breakdown,
       // Per-assignment detail for drill-downs and the admin home card — the
       // Progress table ignores it, but the dashboard groups by person/week
       // (overdue, due this week) which needs every assignment's due date.
@@ -631,19 +702,106 @@ export async function getTrainingProgress(
       peopleDone: c.peopleDone,
       peopleTotal: c.peopleTotal,
       currentChapter: c.currentChapter,
+      nextDueDate: c.nextDueDate,
       status,
+      breakdown: c.breakdown,
     };
   });
 
-  let filteredEmployees = options.status
-    ? options.status === 'overdue'
-      ? employeesList.filter(
-          (employee) => employee.status === 'overdue' || employee.hasOverdue,
-        )
-      : employeesList.filter((employee) => employee.status === options.status)
+  // Put the people and courses that need attention first. Doing this before
+  // filtering and pagination keeps every page consistent with the promise of
+  // the page: "who is behind" is visible without hunting through the list.
+  const riskOrder: Record<string, number> = {
+    overdue: 0,
+    due_soon: 1,
+    in_progress: 2,
+    not_started: 3,
+    complete: 4,
+  };
+  const dueTime = (value: string | null | undefined): number => {
+    if (!value) return Number.POSITIVE_INFINITY;
+    const time = new Date(value).getTime();
+    return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+  };
+  const compareDueDates = (
+    a: string | null | undefined,
+    b: string | null | undefined,
+  ): number => {
+    const aTime = dueTime(a);
+    const bTime = dueTime(b);
+    if (aTime === bTime) return 0;
+    return aTime - bTime;
+  };
+
+  employeesList.sort((a, b) => {
+    const rank = (riskOrder[a.status] ?? 9) - (riskOrder[b.status] ?? 9);
+    if (rank !== 0) return rank;
+    const byDue = compareDueDates(a.nextDueDate, b.nextDueDate);
+    if (byDue !== 0) return byDue;
+    const aPct = a.coursesTotal > 0 ? a.coursesDone / a.coursesTotal : 1;
+    const bPct = b.coursesTotal > 0 ? b.coursesDone / b.coursesTotal : 1;
+    if (aPct !== bPct) return aPct - bPct;
+    return a.name.localeCompare(b.name);
+  });
+
+  coursesList.sort((a, b) => {
+    const rank = (riskOrder[a.status] ?? 9) - (riskOrder[b.status] ?? 9);
+    if (rank !== 0) return rank;
+    const byDue = compareDueDates(a.nextDueDate, b.nextDueDate);
+    if (byDue !== 0) return byDue;
+    const aPct = a.peopleTotal > 0 ? a.peopleDone / a.peopleTotal : 1;
+    const bPct = b.peopleTotal > 0 ? b.peopleDone / b.peopleTotal : 1;
+    if (aPct !== bPct) return aPct - bPct;
+    return a.course.titleEn.localeCompare(b.course.titleEn);
+  });
+
+  // Filters describe "has at least one …" rather than pretending the whole
+  // employee or course has a single status. A course can legitimately have
+  // some people completed and someone else overdue; it should match both the
+  // overdue filter and still show its completed count.
+  const matchesProgressFilter = (
+    breakdown: {
+      complete: number;
+      overdue: number;
+      dueSoon: number;
+      startedOpen: number;
+      unstartedOpen: number;
+    },
+    status: NonNullable<TrainingProgressOptions['status']>,
+    total: number,
+  ): boolean => {
+    switch (status) {
+      case 'complete':
+        return total > 0 && breakdown.complete === total;
+      case 'overdue':
+        return breakdown.overdue > 0;
+      case 'due_soon':
+        return breakdown.dueSoon > 0;
+      case 'in_progress':
+        return breakdown.startedOpen > 0;
+      case 'not_started':
+        return breakdown.unstartedOpen > 0;
+    }
+  };
+
+  const statusFilter = options.status;
+  let filteredEmployees = statusFilter
+    ? employeesList.filter((employee) =>
+        matchesProgressFilter(
+          employee.breakdown,
+          statusFilter,
+          employee.coursesTotal,
+        ),
+      )
     : employeesList;
-  let filteredCourses = options.status
-    ? coursesList.filter((course) => course.status === options.status)
+  let filteredCourses = statusFilter
+    ? coursesList.filter((course) =>
+        matchesProgressFilter(
+          course.breakdown,
+          statusFilter,
+          course.peopleTotal,
+        ),
+      )
     : coursesList;
 
   // Group tab counts reflect the selected status, independent of the search
