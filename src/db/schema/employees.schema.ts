@@ -43,11 +43,6 @@ export type EmployeeStatus = (typeof employeeStatus)[number];
 export const languagePrefs = ['en', 'es'] as const;
 export type LanguagePref = (typeof languagePrefs)[number];
 
-// 'access' = short-lived bearer sent on every API call.
-// 'refresh' = long-lived token used only at /api/auth/refresh to mint a new pair.
-export const sessionKinds = ['access', 'refresh'] as const;
-export type SessionKind = (typeof sessionKinds)[number];
-
 export const employees = pgTable(
   'employees',
   {

@@ -87,8 +87,6 @@ export const createCourseInputSchema = z.object({
   coverImage: z.string().url().nullable().optional(),
   assignUsers: z.array(z.string().uuid()).optional(),
   stationIds: z.array(z.string().uuid()).optional(),
-  locationIds: z.array(z.string().uuid()).optional(),
-  jobIds: z.array(z.string().uuid()).optional(),
   /** Chapters can be supplied immediately on creation. */
   chapters: z.array(chapterInputSchema).default([]),
 });
@@ -102,8 +100,6 @@ export const updateCourseInputSchema = z.object({
   coverImage: z.string().url().nullable().optional(),
   assignUsers: z.array(z.string().uuid()).optional(),
   stationIds: z.array(z.string().uuid()).optional(),
-  locationIds: z.array(z.string().uuid()).optional(),
-  jobIds: z.array(z.string().uuid()).optional(),
   createNewVersion: z.boolean().default(false).optional(),
   changeSummaryEn: z.string().nullable().optional(),
   changeSummaryEs: z.string().nullable().optional(),
