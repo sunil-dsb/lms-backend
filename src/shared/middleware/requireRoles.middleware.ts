@@ -33,6 +33,30 @@ export const requireRoles = (allowedRoles: Role[]) => {
       return next();
     }
 
+    // Fast path: requireAuth already loaded and status-validated the employee row.
+    const existing = req.employee;
+    if (existing && existing.id === req.session.employeeId) {
+      if (existing.status !== 'active') {
+        res.status(403).json({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Active status required',
+          },
+        });
+        return;
+      }
+      if (!allowedRoles.includes(existing.role)) {
+        res.status(403).json({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You do not have permission to perform this action.',
+          },
+        });
+        return;
+      }
+      return next();
+    }
+
     const [row] = await db
       .select({
         id: employees.id,

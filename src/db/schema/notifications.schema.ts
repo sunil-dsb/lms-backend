@@ -8,7 +8,7 @@ import {
   index,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import { user } from './auth.schema.js';
+import { user } from './auth.schema.ts';
 
 export const NOTIFICATION_TYPES = [
   'course_created',

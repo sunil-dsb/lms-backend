@@ -3,11 +3,11 @@ import {
   and,
   desc,
   eq,
+  getTableColumns,
   inArray,
   sql,
   count,
   ilike,
-  lte,
   or,
   ne,
 } from 'drizzle-orm';
@@ -19,7 +19,6 @@ import { db } from '../../db/client.ts';
 import {
   procedures,
   procedureReviews,
-  procedureRevisionHistory,
   type ProcedureStatus,
 } from '../../db/index.ts';
 
@@ -28,10 +27,23 @@ import { categories } from '../../db/categories.schema.ts';
 
 import { employees } from '../../db/employee.schema.ts';
 
-import { autoArchiveExpiredPromos } from './procedures.lifecycle.service.ts';
 import type { PublicProcedure } from './procedures.shared.ts';
 
 import { publicProcedure } from './procedures.shared.ts';
+
+// List responses omit the previous body snapshots; `publicProcedure` only
+// reads them when `includeBody` is true. `blocksEn` / `blocksEs` are still
+// selected because list cards derive `coverImage` from the current body.
+const {
+  previousBlocksEn: _previousBlocksEn,
+  previousBlocksEs: _previousBlocksEs,
+  ...procedureListColumns
+} = getTableColumns(procedures);
+
+type ProcedureListRow = Omit<
+  typeof procedures.$inferSelect,
+  'previousBlocksEn' | 'previousBlocksEs'
+>;
 
 export async function listProcedures(
   filter: {
@@ -52,8 +64,7 @@ export async function listProcedures(
   page: number = 1,
   limit: number = 10,
 ): Promise<PaginatedResult<PublicProcedure>> {
-  // 1. Auto-archive any expired promo dishes in background so read queries are not blocked
-  void autoArchiveExpiredPromos();
+  const includeBody = filter.includeBody ?? false;
 
   const conditions: SQL[] = [];
 
@@ -200,30 +211,32 @@ export async function listProcedures(
     filter.categoryIds && filter.categoryIds.length > 0,
   );
 
-  const rows = await db
-    .select({
-      proc: procedures,
-      subcategory: subcategories,
-      category: categories,
-    })
-    .from(procedures)
-    .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
-    .leftJoin(categories, eq(categories.id, subcategories.categoryId))
-    .where(whereClause)
-    .orderBy(desc(procedures.updatedAt))
-    .limit(limit)
-    .offset(offset);
-
   const baseCountQuery = db
     .select({ total: count() })
     .from(procedures)
     .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId));
 
-  const [countRes] = needsCategoryJoin
-    ? await baseCountQuery
-        .leftJoin(categories, eq(categories.id, subcategories.categoryId))
-        .where(whereClause)
-    : await baseCountQuery.where(whereClause);
+  const [rows, countRows] = await Promise.all([
+    db
+      .select({
+        proc: includeBody ? procedures : procedureListColumns,
+        subcategory: subcategories,
+        category: categories,
+      })
+      .from(procedures)
+      .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
+      .leftJoin(categories, eq(categories.id, subcategories.categoryId))
+      .where(whereClause)
+      .orderBy(desc(procedures.updatedAt))
+      .limit(limit)
+      .offset(offset),
+    needsCategoryJoin
+      ? baseCountQuery
+          .leftJoin(categories, eq(categories.id, subcategories.categoryId))
+          .where(whereClause)
+      : baseCountQuery.where(whereClause),
+  ]);
+  const [countRes] = countRows;
 
   const allAssignedIds = new Set<string>();
   for (const row of rows) {
@@ -246,9 +259,16 @@ export async function listProcedures(
   }
 
   const mapped = rows.map((row) => {
+    const proc = includeBody
+      ? (row.proc as typeof procedures.$inferSelect)
+      : {
+          ...(row.proc as ProcedureListRow),
+          previousBlocksEn: null,
+          previousBlocksEs: null,
+        };
     const pub = publicProcedure(
-      { ...row.proc, subcategory: row.subcategory, category: row.category },
-      { includeBody: filter.includeBody ?? false },
+      { ...proc, subcategory: row.subcategory, category: row.category },
+      { includeBody },
     );
 
     if (filter.assignedEmployeeId) {
@@ -284,50 +304,6 @@ export async function listProcedures(
     const reviewedByProcedure = new Map(
       reviewRows.map((review) => [review.procedureId, review.reviewedRevision]),
     );
-
-    // No explicit review row yet: everything published before the employee
-    // account existed is new to them, not an "update" to review. Treat the
-    // latest revision created before their account as their baseline.
-    const unresolvedIds = rows
-      .filter(
-        (row) =>
-          !reviewedByProcedure.has(row.proc.id) &&
-          (row.proc.contentRevision ?? 1) > 1,
-      )
-      .map((row) => row.proc.id);
-    const baselineByProcedure = new Map<string, number>();
-    if (unresolvedIds.length > 0) {
-      const [employeeRow] = await db
-        .select({ createdAt: employees.createdAt })
-        .from(employees)
-        .where(eq(employees.id, filter.employeeId))
-        .limit(1);
-      const employeeCreatedAt = employeeRow?.createdAt ?? null;
-      if (employeeCreatedAt) {
-        const historyRows = await db
-          .select({
-            procedureId: procedureRevisionHistory.procedureId,
-            revision: procedureRevisionHistory.revision,
-          })
-          .from(procedureRevisionHistory)
-          .where(
-            and(
-              inArray(procedureRevisionHistory.procedureId, unresolvedIds),
-              lte(procedureRevisionHistory.createdAt, employeeCreatedAt),
-            ),
-          );
-        for (const historyRow of historyRows) {
-          const currentBaseline =
-            baselineByProcedure.get(historyRow.procedureId) ?? 1;
-          if (historyRow.revision > currentBaseline) {
-            baselineByProcedure.set(
-              historyRow.procedureId,
-              historyRow.revision,
-            );
-          }
-        }
-      }
-    }
 
     for (const [i, row] of rows.entries()) {
       const reviewedRevision = reviewedByProcedure.get(row.proc.id);

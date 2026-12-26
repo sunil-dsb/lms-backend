@@ -11,7 +11,6 @@ import {
 // Note: employees.userId is `text` (not uuid) because it references user.id
 // which Better Auth generates as a nanoid text string, not a UUID.
 import { sql as drizzleSql, relations } from 'drizzle-orm';
-export * from './auth.schema.ts';
 
 import { user } from './auth.schema.ts';
 import { locations } from './locations.schema.ts';
