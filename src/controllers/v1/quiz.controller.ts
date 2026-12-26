@@ -7,7 +7,7 @@ import {
   updateQuizInputSchema,
   checkAnswerInputSchema,
   checkBatchAnswersInputSchema,
-} from '../../db/quiz.schema.ts';
+} from '../../db/schema/quiz.schema.ts';
 import * as quizzesService from '../../services/quiz/quiz.service.ts';
 import * as quizAiService from '../../services/quiz/quiz-ai.service.ts';
 import {
@@ -16,7 +16,7 @@ import {
 } from '../../services/quiz/quiz-ai.service.ts';
 import { getPaginationParams } from '../../shared/utils/pagination.ts';
 import { db } from '../../db/client.ts';
-import { procedures } from '../../db/procedure.schema.ts';
+import { procedures } from '../../db/schema/procedures.schema.ts';
 import { trainingChapters } from '../../db/schema/training-chapters.schema.ts';
 import { trainingCourses } from '../../db/schema/training-courses.schema.ts';
 import { eq } from 'drizzle-orm';

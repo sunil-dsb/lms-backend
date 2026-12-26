@@ -1,8 +1,8 @@
 import express, { type Router } from 'express';
 import { directUpload } from '../../controllers/v1/uploads.controller.ts';
 import multer from 'multer';
-import { requireAuth } from '../../config/middleware.ts';
-import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
+import { requireAuth } from '../../middleware/require-auth.ts';
+import { requireRoles } from '../../middleware/requireRoles.middleware.ts';
 
 const uploadsRoute: Router = express.Router();
 uploadsRoute.use(requireAuth, requireRoles(['super_admin', 'manager']));

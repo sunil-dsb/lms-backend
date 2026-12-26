@@ -23,10 +23,10 @@ import {
   revokeTrainingOverride,
   updateCourseAssignments,
 } from '../../controllers/v1/courses.controller.ts';
-import { requireAuth } from '../../config/middleware.ts';
-import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
-import { requireSupervisorPortalUnlocked } from '../../shared/middleware/requireSupervisorPortalUnlocked.middleware.ts';
-import { createLimiter } from '../../shared/middleware/rateLimit.middleware.ts';
+import { requireAuth } from '../../middleware/require-auth.ts';
+import { requireRoles } from '../../middleware/requireRoles.middleware.ts';
+import { requireSupervisorPortalUnlocked } from '../../middleware/requireSupervisorPortalUnlocked.middleware.ts';
+import { createLimiter } from '../../middleware/rateLimit.middleware.ts';
 
 const coursesRoute: Router = express.Router();
 

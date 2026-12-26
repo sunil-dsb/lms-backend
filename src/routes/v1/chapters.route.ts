@@ -5,8 +5,8 @@ import {
   deleteChapter,
   reorderChapters,
 } from '../../controllers/v1/chapters.controller.ts';
-import { requireAuth } from '../../config/middleware.ts';
-import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
+import { requireAuth } from '../../middleware/require-auth.ts';
+import { requireRoles } from '../../middleware/requireRoles.middleware.ts';
 
 const chaptersRoute: Router = express.Router({ mergeParams: true });
 

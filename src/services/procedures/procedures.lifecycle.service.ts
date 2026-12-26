@@ -12,9 +12,9 @@ import {
   type AuditActor,
 } from '../audit/audit.service.ts';
 
-import { subcategories } from '../../db/subcategories.schema.ts';
+import { subcategories } from '../../db/schema/subcategories.schema.ts';
 
-import { stations } from '../../db/stations.schema.ts';
+import { stations } from '../../db/schema/stations.schema.ts';
 
 import type { PublicProcedure } from './procedures.shared.ts';
 

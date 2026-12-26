@@ -1,5 +1,5 @@
 import ApiError from '../../shared/utils/ApiError.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import { logger } from '../../config/logger.ts';
 import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/client.ts';

@@ -4,7 +4,7 @@ import {
   PutObjectCommand,
   type PutObjectCommandInput,
 } from '@aws-sdk/client-s3';
-import { s3 } from './S3Client.ts';
+import { s3 } from './r2Client.ts';
 import config from '../../config/index.ts';
 import crypto from 'crypto';
 import path from 'path';

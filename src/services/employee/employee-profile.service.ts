@@ -11,7 +11,7 @@ import { logger } from '../../config/logger.ts';
 import { applyFutureHireCourseRules } from '../courses/course-assignments.rules.service.ts';
 
 import { syncEmployeeCourses } from '../courses/course-assignments.employee-progress.service.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 
 export interface CompleteProfileInput {
   dateOfBirth: string;

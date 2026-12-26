@@ -12,7 +12,7 @@ import {
   type CreateCourseInput,
 } from '../../db/index.ts';
 import { logger } from '../../config/logger.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
 import type { CourseWithChapters } from './courses.shared.ts';
 import { assertChaptersHaveQuizQuestions } from './courses.shared.ts';

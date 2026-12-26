@@ -20,7 +20,7 @@ import { logger } from '../../config/logger.ts';
 
 import { syncEmployeeCourses } from '../courses/course-assignments.employee-progress.service.ts';
 import { evaluateSupervisorPortalAccess } from '../courses/supervisor-portal.service.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import { normalizeName } from './employee-invites.service.ts';
 import {
   notifyEmployeesAddedToSupervisors,

@@ -1,8 +1,8 @@
 import rateLimit from 'express-rate-limit';
 import type { Request } from 'express';
 import httpStatus from 'http-status';
-import ApiError from '../utils/ApiError.ts';
-import config from '../../config/index.ts';
+import ApiError from '../shared/utils/ApiError.ts';
+import config from '../config/index.ts';
 
 const FIFTEEN_MINUTES = 15 * 60 * 1000;
 

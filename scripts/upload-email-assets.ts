@@ -14,7 +14,7 @@ import dotenv from 'dotenv';
 dotenv.config({ path: 'development.env' });
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-import { publicUrlFor, putObject } from '../src/lib/storage.ts';
+import { publicUrlFor, putObject } from '../src/shared/utils/r2Client.ts';
 
 export const EMAIL_ZIGZAG_KEY = 'assets/email/header-zigzag.png';
 

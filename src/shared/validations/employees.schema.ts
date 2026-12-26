@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EMPLOYEE_ROLES } from '../../db/employee.schema.ts';
+import { EMPLOYEE_ROLES } from '../../db/schema/employees.schema.ts';
 
 export const roleEnum = z.enum(EMPLOYEE_ROLES);
 export const statusEnum = z.enum(['pending', 'active', 'deactivated', 'all']);

@@ -13,7 +13,7 @@ import {
   markAllAsRead,
   markAsRead,
   notify,
-} from '../../src/services/v1/notifications.service.ts';
+} from '../../src/services/notifications/notifications.service.ts';
 import { createTestFixture } from './helpers.ts';
 
 describe('Notifications: All 16 Types (in-app, email templates & idempotency)', () => {

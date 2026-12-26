@@ -23,7 +23,7 @@ import {
   type UpdateCourseInput,
 } from '../../db/index.ts';
 import { logger } from '../../config/logger.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import {
   recordAudit,
   diffChanges,

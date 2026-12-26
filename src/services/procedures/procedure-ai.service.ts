@@ -6,7 +6,7 @@ import {
   type Block,
   type CreateProcedureInput,
   type ProcedureBody,
-} from '../../db/procedure.schema.ts';
+} from '../../db/schema/procedures.schema.ts';
 
 export interface ExtractedBlockRaw {
   id?: string;

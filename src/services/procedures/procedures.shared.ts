@@ -1,6 +1,6 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import crypto from 'node:crypto';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import { SQL, and, eq, inArray, sql } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
@@ -16,10 +16,10 @@ import {
   procedureBodySchema,
   type Block,
   type ProcedureBody,
-} from '../../db/procedure.schema.ts';
-import { subcategories } from '../../db/subcategories.schema.ts';
+} from '../../db/schema/procedures.schema.ts';
+import { subcategories } from '../../db/schema/subcategories.schema.ts';
 
-import { employees } from '../../db/employee.schema.ts';
+import { employees } from '../../db/schema/employees.schema.ts';
 
 import {
   publicSubcategory,

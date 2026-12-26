@@ -9,11 +9,11 @@ import { getPaginationParams } from '../../shared/utils/pagination.ts';
 import {
   procedureStatuses,
   type ProcedureStatus,
-} from '../../db/procedure.schema.ts';
+} from '../../db/schema/procedures.schema.ts';
 import {
   createProcedureInputSchema,
   updateProcedureInputSchema,
-} from '../../db/procedure.schema.ts';
+} from '../../db/schema/procedures.schema.ts';
 import catchAsync from '../../shared/utils/catchAsync.ts';
 import { uuidIdParam } from '../../shared/common.validation.ts';
 import { z } from 'zod';

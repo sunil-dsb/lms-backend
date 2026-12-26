@@ -20,9 +20,9 @@ import {
   supervisorManagers,
 } from '../db/schema/employees.schema.ts';
 import { user } from '../db/schema/auth.schema.ts';
-import * as notificationsService from '../services/v1/notifications.service.ts';
+import * as notificationsService from '../services/notifications/notifications.service.ts';
 import { autoArchiveExpiredPromos } from '../services/procedures/procedures.lifecycle.service.ts';
-import { OverdueDigestCollector } from '../services/v1/overdue-digest.ts';
+import { OverdueDigestCollector } from '../services/notifications/overdue-digest.ts';
 import { logger } from '../config/logger.ts';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;

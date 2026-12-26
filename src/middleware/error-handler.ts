@@ -1,5 +1,5 @@
 import { type Request, type Response, type NextFunction } from 'express';
-import ApiError from '../shared/api-error.ts';
+import ApiError from '../shared/utils/ApiError.ts';
 import httpStatus from 'http-status';
 import config from '../config/env.ts';
 import * as Sentry from '@sentry/node';

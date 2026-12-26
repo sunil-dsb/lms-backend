@@ -17,7 +17,7 @@ import {
   type Quiz,
   type QuizWithProcedure,
   type QuizProcedureSummary,
-} from '../../db/quiz.schema.ts';
+} from '../../db/schema/quiz.schema.ts';
 import {
   recordAudit,
   diffChanges,

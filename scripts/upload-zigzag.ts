@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 dotenv.config({ path: 'development.env' });
-import { publicUrlFor, putObject } from '../src/lib/storage.ts';
+import { publicUrlFor, putObject } from '../src/shared/utils/r2Client.ts';
 
 // Uploads the decorative zigzag SVG used by the frontend to R2. Public access
 // comes from the bucket's public URL, so no per-object ACL is needed.

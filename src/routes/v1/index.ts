@@ -15,10 +15,10 @@ import chaptersRoute from './chapters.route.ts';
 import auditRoute from './audit.route.ts';
 import notificationsRoute from './notifications.route.ts';
 import { importProcedure } from '../../controllers/v1/procedures.controller.ts';
-import { requireAuth } from '../../config/middleware.ts';
-import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
-import { createLimiter } from '../../shared/middleware/rateLimit.middleware.ts';
-import { documentUpload } from '../../shared/middleware/upload.middleware.ts';
+import { requireAuth } from '../../middleware/require-auth.ts';
+import { requireRoles } from '../../middleware/requireRoles.middleware.ts';
+import { createLimiter } from '../../middleware/rateLimit.middleware.ts';
+import { documentUpload } from '../../middleware/upload.middleware.ts';
 
 const router: Router = express.Router();
 

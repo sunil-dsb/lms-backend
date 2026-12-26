@@ -6,8 +6,11 @@ import {
   type PaginatedResult,
 } from '../../shared/utils/pagination.ts';
 import { db } from '../../db/client.ts';
-import { categories, type CategoryStatus } from '../../db/categories.schema.ts';
-import { subcategories } from '../../db/subcategories.schema.ts';
+import {
+  categories,
+  type CategoryStatus,
+} from '../../db/schema/categories.schema.ts';
+import { subcategories } from '../../db/schema/subcategories.schema.ts';
 import { procedures } from '../../db/schema/procedures.schema.ts';
 
 export interface PublicCategory {

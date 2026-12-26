@@ -12,7 +12,7 @@ import {
 import { logger } from '../../config/logger.ts';
 
 import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import { hasValidAuthoredQuestion } from './course-assignments.employee-read.service.ts';
 import { applyRuleToExistingEmployees } from './course-assignments.rules.service.ts';
 

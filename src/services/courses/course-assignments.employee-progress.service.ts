@@ -16,7 +16,7 @@ import {
   getEmployeeRequiredTrainingStatus,
   listEmployeeTraining,
 } from './course-assignments.employee-read.service.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 
 export async function syncEmployeeCourses(
   employeeId: string,

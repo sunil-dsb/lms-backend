@@ -10,10 +10,10 @@ import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
 import {
   procedureBodySchema,
   type CreateProcedureInput,
-} from '../../db/procedure.schema.ts';
-import { subcategories } from '../../db/subcategories.schema.ts';
-import { categories } from '../../db/categories.schema.ts';
-import { stations } from '../../db/stations.schema.ts';
+} from '../../db/schema/procedures.schema.ts';
+import { subcategories } from '../../db/schema/subcategories.schema.ts';
+import { categories } from '../../db/schema/categories.schema.ts';
+import { stations } from '../../db/schema/stations.schema.ts';
 
 import { slugify } from './procedures.shared.ts';
 import type { PublicProcedure } from './procedures.shared.ts';

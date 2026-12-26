@@ -1,6 +1,6 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import { eq, inArray } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
@@ -9,9 +9,9 @@ import { procedures } from '../../db/index.ts';
 import { logger } from '../../config/logger.ts';
 import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
 
-import { subcategories } from '../../db/subcategories.schema.ts';
+import { subcategories } from '../../db/schema/subcategories.schema.ts';
 
-import { stations } from '../../db/stations.schema.ts';
+import { stations } from '../../db/schema/stations.schema.ts';
 
 import type { PublicProcedure } from './procedures.shared.ts';
 

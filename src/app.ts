@@ -4,7 +4,7 @@ import cors from 'cors';
 import { toNodeHandler } from 'better-auth/node';
 import { sql } from './db/client.ts';
 import { logger } from './config/logger.ts';
-import router from './routes.ts';
+import router from './routes/v1/index.ts';
 import { auth } from './config/auth.ts';
 import { requestId } from './middleware/request-id.ts';
 import { notFoundHandler } from './middleware/not-found.ts';

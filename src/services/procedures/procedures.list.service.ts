@@ -22,10 +22,10 @@ import {
   type ProcedureStatus,
 } from '../../db/index.ts';
 
-import { subcategories } from '../../db/subcategories.schema.ts';
-import { categories } from '../../db/categories.schema.ts';
+import { subcategories } from '../../db/schema/subcategories.schema.ts';
+import { categories } from '../../db/schema/categories.schema.ts';
 
-import { employees } from '../../db/employee.schema.ts';
+import { employees } from '../../db/schema/employees.schema.ts';
 
 import type { PublicProcedure } from './procedures.shared.ts';
 

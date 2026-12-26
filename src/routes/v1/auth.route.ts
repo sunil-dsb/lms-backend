@@ -12,9 +12,9 @@ import {
   resetPasswordWithOtp,
   completeProfile,
 } from '../../controllers/v1/auth.controller.ts';
-import { createLimiter } from '../../shared/middleware/rateLimit.middleware.ts';
+import { createLimiter } from '../../middleware/rateLimit.middleware.ts';
 
-import { validate } from '../../shared/middleware/validate.ts';
+import { validate } from '../../middleware/validate.ts';
 import {
   setPasswordSchema,
   loginSchema,

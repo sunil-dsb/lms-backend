@@ -1,10 +1,10 @@
 import type { Response, NextFunction } from 'express';
 import { eq } from 'drizzle-orm';
-import { db } from '../../db/client.ts';
-import { employees } from '../../db/index.ts';
-import type { Role } from '../../db/schema/employees.schema.ts';
-import type { AuthedRequest } from '../../config/middleware.ts';
-import type { AuthedEmployee } from '../../types/express.ts';
+import { db } from '../db/client.ts';
+import { employees } from '../db/index.ts';
+import type { Role } from '../db/schema/employees.schema.ts';
+import type { AuthedRequest } from './require-auth.ts';
+import type { AuthedEmployee } from '../types/express.ts';
 
 export const requireRoles = (allowedRoles: Role[]) => {
   return async (

@@ -12,8 +12,8 @@ import {
 } from '../../db/index.ts';
 import { trainingCourseAssignments } from '../../db/schema/training-course-assignments.schema.ts';
 
-import { subcategories } from '../../db/subcategories.schema.ts';
-import { employees } from '../../db/employee.schema.ts';
+import { subcategories } from '../../db/schema/subcategories.schema.ts';
+import { employees } from '../../db/schema/employees.schema.ts';
 
 import { trainingChapters } from '../../db/schema/training-chapters.schema.ts';
 
