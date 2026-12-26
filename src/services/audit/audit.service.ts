@@ -326,19 +326,21 @@ export async function listAuditLogs(
 
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-  const [countResult] = await db
-    .select({ total: count() })
-    .from(auditLogs)
-    .where(whereClause);
-  const total = countResult?.total ?? 0;
+  const [[countResult], rows] = await Promise.all([
+    db.select({ total: count() }).from(auditLogs).where(whereClause),
+    db
+      .select()
+      .from(auditLogs)
+      .where(whereClause)
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(limit)
+      .offset(offset),
+  ]);
 
-  const rows = await db
-    .select()
-    .from(auditLogs)
-    .where(whereClause)
-    .orderBy(desc(auditLogs.createdAt))
-    .limit(limit)
-    .offset(offset);
-
-  return formatPaginatedResult(rows, Number(total), page, limit);
+  return formatPaginatedResult(
+    rows,
+    Number(countResult?.total ?? 0),
+    page,
+    limit,
+  );
 }

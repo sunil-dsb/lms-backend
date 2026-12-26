@@ -129,28 +129,26 @@ export async function listQuizzes(
   const whereClause = search
     ? or(ilike(quiz.nameEn, `%${search}%`), ilike(quiz.nameEs, `%${search}%`))!
     : undefined;
-  const rows = await db
-    .select({
-      quiz,
-      procedure: {
-        id: procedures.id,
-        slug: procedures.slug,
-        titleEn: procedures.titleEn,
-        titleEs: procedures.titleEs,
-        status: procedures.status,
-      },
-    })
-    .from(quiz)
-    .leftJoin(procedures, eq(procedures.quizId, quiz.id))
-    .where(whereClause)
-    .orderBy(desc(quiz.createdAt))
-    .limit(limit)
-    .offset(offset);
-
-  const [countRes] = await db
-    .select({ total: count() })
-    .from(quiz)
-    .where(whereClause);
+  const [rows, [countRes]] = await Promise.all([
+    db
+      .select({
+        quiz,
+        procedure: {
+          id: procedures.id,
+          slug: procedures.slug,
+          titleEn: procedures.titleEn,
+          titleEs: procedures.titleEs,
+          status: procedures.status,
+        },
+      })
+      .from(quiz)
+      .leftJoin(procedures, eq(procedures.quizId, quiz.id))
+      .where(whereClause)
+      .orderBy(desc(quiz.createdAt))
+      .limit(limit)
+      .offset(offset),
+    db.select({ total: count() }).from(quiz).where(whereClause),
+  ]);
 
   const items: QuizWithProcedure[] = rows.map((r) => ({
     ...(r.quiz as Quiz),

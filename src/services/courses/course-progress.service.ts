@@ -1,7 +1,7 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import * as notificationsService from '../v1/notifications.service.ts';
 import { logger } from '../../config/logger.ts';
-import { and, asc, eq, gt, inArray } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
@@ -230,23 +230,25 @@ export async function completeCurrentChapter(
           .where(inArray(procedures.id, Array.from(linkedProcIds)));
 
         const reviewedAt = result.courseCompletedAt;
-        for (const proc of procRows) {
+        if (procRows.length > 0) {
           await db
             .insert(procedureReviews)
-            .values({
-              employeeId,
-              procedureId: proc.id,
-              reviewedRevision: proc.contentRevision ?? 1,
-              reviewedAt,
-            })
+            .values(
+              procRows.map((proc) => ({
+                employeeId,
+                procedureId: proc.id,
+                reviewedRevision: proc.contentRevision ?? 1,
+                reviewedAt,
+              })),
+            )
             .onConflictDoUpdate({
               target: [
                 procedureReviews.employeeId,
                 procedureReviews.procedureId,
               ],
               set: {
-                reviewedRevision: proc.contentRevision ?? 1,
-                reviewedAt,
+                reviewedRevision: sql`excluded.reviewed_revision`,
+                reviewedAt: sql`excluded.reviewed_at`,
               },
             });
         }

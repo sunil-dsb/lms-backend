@@ -1,6 +1,6 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 
-import { and, desc, eq, gt, sql, or } from 'drizzle-orm';
+import { and, desc, eq, gt, ne, sql, or } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
 import {
@@ -8,6 +8,7 @@ import {
   procedureReviews,
   procedureRevisionHistory,
   categories,
+  type ProcedureStatus,
 } from '../../db/index.ts';
 import { trainingCourseAssignments } from '../../db/schema/training-course-assignments.schema.ts';
 
@@ -19,11 +20,11 @@ import { trainingChapters } from '../../db/schema/training-chapters.schema.ts';
 import type { PublicProcedure } from './procedures.shared.ts';
 
 import {
+  buildProcedureVisibilityPredicate,
   parseStoredBody,
   publicProcedure,
   resolveAssignedUsers,
 } from './procedures.shared.ts';
-import { listProcedures } from './procedures.list.service.ts';
 
 async function checkSupervisorProcedureVisibility(
   employeeId: string,
@@ -31,23 +32,29 @@ async function checkSupervisorProcedureVisibility(
   trainingCourseId?: string,
   isSupervisor: boolean = false,
 ): Promise<boolean> {
-  // First, check standard visibility (station scope + completed courses).
+  // First, check standard visibility (station scope + completed courses)
+  // with the same predicate the directory listing uses.
   const [employee] = await db
     .select({ stationIds: employees.stationIds })
     .from(employees)
     .where(eq(employees.id, employeeId))
     .limit(1);
-  const standardVisible = await listProcedures(
-    {
-      assignedEmployeeId: employeeId,
-      stationIds: employee?.stationIds ?? [],
-      procedureIds: [procedureId],
-      viewerIsSupervisor: isSupervisor,
-    },
-    1,
-    1,
-  );
-  if (standardVisible.items.length > 0) return true;
+  const [visibleProcedure] = await db
+    .select({ id: procedures.id })
+    .from(procedures)
+    .where(
+      and(
+        eq(procedures.id, procedureId),
+        ne(procedures.status, 'archived'),
+        buildProcedureVisibilityPredicate({
+          employeeId,
+          stationIds: employee?.stationIds ?? [],
+          viewerIsSupervisor: isSupervisor,
+        }),
+      ),
+    )
+    .limit(1);
+  if (visibleProcedure) return true;
 
   // If no trainingCourseId context, standard visibility is the only check
   if (!trainingCourseId) return false;
@@ -134,24 +141,17 @@ export async function getProcedureBySlug(
     .limit(1);
   if (!row) return null;
 
-  // Auto-archive promo dish if expired
-  if (
+  // Expired promo dishes are archived by the cron job. Treat them as archived
+  // for access control without writing on a GET: non-admins are blocked
+  // immediately, while admins get the same archived response shape as before.
+  const promoExpired =
     row.proc.isPromo &&
-    row.proc.promoExpiresAt &&
-    new Date(row.proc.promoExpiresAt).getTime() <= Date.now() &&
-    row.proc.status !== 'archived'
-  ) {
-    const now = new Date();
-    await db
-      .update(procedures)
-      .set({
-        previousStatus: row.proc.status,
-        status: 'archived',
-        updatedAt: now,
-      })
-      .where(eq(procedures.id, row.proc.id));
-    row.proc.status = 'archived';
-  }
+    row.proc.promoExpiresAt != null &&
+    new Date(row.proc.promoExpiresAt).getTime() <= Date.now();
+  const effectiveStatus: ProcedureStatus =
+    promoExpired && row.proc.status !== 'archived'
+      ? 'archived'
+      : row.proc.status;
 
   const isAdmin =
     Boolean(actor?.isSuperAdmin) ||
@@ -159,7 +159,7 @@ export async function getProcedureBySlug(
     actor?.role === 'manager';
 
   // Archived procedures are not visible to regular employees
-  if (!isAdmin && row.proc.status === 'archived') {
+  if (!isAdmin && effectiveStatus === 'archived') {
     return null;
   }
 
@@ -182,6 +182,7 @@ export async function getProcedureBySlug(
 
   const pub = publicProcedure({
     ...row.proc,
+    status: effectiveStatus,
     subcategory: row.subcategory,
     category: row.category,
   });

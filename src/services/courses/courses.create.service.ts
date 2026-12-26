@@ -78,23 +78,23 @@ export async function syncCourseStationAssignments(
 
   const empIds: string[] = stationEmployees.map((e: { id: string }) => e.id);
 
-  for (const empId of empIds) {
-    await tx
-      .insert(trainingCourseAssignments)
-      .values({
+  await tx
+    .insert(trainingCourseAssignments)
+    .values(
+      empIds.map((employeeId) => ({
         courseId,
-        employeeId: empId,
+        employeeId,
         dueDate: dueDateStr,
         isRequired: true,
         currentChapterId: firstChapter.id,
-      })
-      .onConflictDoNothing({
-        target: [
-          trainingCourseAssignments.courseId,
-          trainingCourseAssignments.employeeId,
-        ],
-      });
-  }
+      })),
+    )
+    .onConflictDoNothing({
+      target: [
+        trainingCourseAssignments.courseId,
+        trainingCourseAssignments.employeeId,
+      ],
+    });
 
   const [course] = await tx
     .select({ assignUsers: trainingCourses.assignUsers })

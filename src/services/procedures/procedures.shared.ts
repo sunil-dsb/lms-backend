@@ -219,6 +219,12 @@ export async function resolveAssignedUsers(
   return rows;
 }
 
+export {
+  buildProcedureVisibilityPredicate,
+  buildPromoAudiencePredicate,
+  type ProcedureVisibilityParams,
+} from './procedures.visibility.ts';
+
 // URL-safe slug from a human title. Lowercase, ASCII, hyphens.
 // Diacritics get stripped (so "Limpieza" -> "limpieza"); everything else
 // non-alphanumeric becomes a hyphen; repeated/edge hyphens collapse.

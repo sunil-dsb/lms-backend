@@ -29,7 +29,11 @@ import { employees } from '../../db/employee.schema.ts';
 
 import type { PublicProcedure } from './procedures.shared.ts';
 
-import { publicProcedure } from './procedures.shared.ts';
+import {
+  buildProcedureVisibilityPredicate,
+  buildPromoAudiencePredicate,
+  publicProcedure,
+} from './procedures.shared.ts';
 
 // List responses omit the previous body snapshots; `publicProcedure` only
 // reads them when `includeBody` is true. `blocksEn` / `blocksEs` are still
@@ -94,89 +98,27 @@ export async function listProcedures(
 
   if (filter.assignedEmployeeId) {
     const empId = filter.assignedEmployeeId;
-    const hasStations = filter.stationIds && filter.stationIds.length > 0;
-    const stationMatch = hasStations
-      ? sql`coalesce(${procedures.stationIds}, ARRAY[]::uuid[]) && ARRAY[${sql.join(
-          filter.stationIds!.map((id) => sql`${id}::uuid`),
-          sql`, `,
-        )}]`
-      : undefined;
-
-    // Promo dishes target the stations picked in the promo config (the
-    // procedure's linked `station_ids`): employees only see a station-targeted
-    // promo when one of their stations overlaps. `everyone` (or no stations
-    // selected) keeps them kitchen-wide, and every supervisor sees all promos
-    // regardless of station.
-    const promoVisibleToViewer = filter.viewerIsSupervisor
-      ? sql`true`
-      : sql`(
-          ${procedures.promoAudience} = 'everyone'
-          OR coalesce(array_length(${procedures.stationIds}, 1), 0) = 0
-          ${stationMatch ? sql`OR ${stationMatch}` : sql``}
-        )`;
-    const promoVisibility = sql`(${procedures.isPromo} = true AND ${promoVisibleToViewer})`;
-
     if (filter.scope === 'promos') {
-      conditions.push(promoVisibility);
+      conditions.push(
+        sql`(${procedures.isPromo} = true AND ${buildPromoAudiencePredicate({
+          stationIds: filter.stationIds,
+          viewerIsSupervisor: filter.viewerIsSupervisor,
+        })})`,
+      );
     } else {
-      // Visibility is controlled per procedure:
-      //  - General (no stationIds) → visible to every employee, no course gate.
-      //  - Station-specific → only employees whose stations overlap, and once
-      //    the procedure is linked to a course, only after completing that
-      //    course. If it has no linked course yet, station match is enough.
-      //  - Promo dishes → employees at the promo's selected stations, plus all
-      //    supervisors; course completion does not gate an active promo.
-      //  - Explicit assignUsers always grant visibility (no station or course
-      //    completion gate), for both employees and supervisors.
-      const linkedChapterCondition = sql`(
-        tc.procedure_id = ${procedures.id}
-        OR (
-          ${procedures.rootProcedureId} IS NOT NULL
-          AND tc.procedure_id = ${procedures.rootProcedureId}
-        )
-        OR EXISTS (
-          SELECT 1 FROM jsonb_array_elements(tc.blocks) AS blk
-          WHERE blk->>'kind' = 'linked_procedures'
-            AND (
-              blk->'procedureIds' @> jsonb_build_array(${procedures.id}::text)
-              OR (${procedures.rootProcedureId} IS NOT NULL AND blk->'procedureIds' @> jsonb_build_array(${procedures.rootProcedureId}::text))
-            )
-        )
-      )`;
-      const rootMatch = sql`(${procedures.rootProcedureId} IS NULL OR ${procedures.id} = ${procedures.rootProcedureId})`;
-      const completedCourseProcedureMatch = sql`EXISTS (
-        SELECT 1 FROM training_chapters tc
-        JOIN training_course_assignments tca ON tca.course_id = tc.course_id
-        WHERE tca.employee_id = ${empId}::uuid
-          AND tca.course_completed_at IS NOT NULL
-          AND ${linkedChapterCondition}
-          AND ${rootMatch}
-      )`;
-      const hasLinkedCourse = sql`EXISTS (
-        SELECT 1 FROM training_chapters tc
-        WHERE ${linkedChapterCondition}
-          AND ${rootMatch}
-      )`;
-
-      const visibilityMatches: SQL[] = [
-        promoVisibility,
-        sql`${procedures.isPromo} = false AND coalesce(array_length(${procedures.stationIds}, 1), 0) = 0 AND ${procedures.showInListing} IS DISTINCT FROM false`,
-        sql`${procedures.isPromo} = false AND coalesce(${procedures.assignUsers}, ARRAY[]::uuid[]) && ARRAY[${empId}::uuid]`,
-        sql`${procedures.isPromo} = false AND ${completedCourseProcedureMatch}`,
-      ];
-      if (stationMatch) {
-        visibilityMatches.push(
-          sql`${procedures.isPromo} = false AND ${stationMatch} AND NOT ${hasLinkedCourse}`,
-        );
-      }
-
       // "Assigned to me" shows procedures explicitly assigned to this viewer.
       if (filter.scope === 'mine') {
         conditions.push(
           sql`coalesce(${procedures.assignUsers}, ARRAY[]::uuid[]) && ARRAY[${empId}::uuid]`,
         );
       }
-      conditions.push(or(...visibilityMatches)!);
+      conditions.push(
+        buildProcedureVisibilityPredicate({
+          employeeId: empId,
+          stationIds: filter.stationIds,
+          viewerIsSupervisor: filter.viewerIsSupervisor,
+        }),
+      );
     }
   } else if (filter.stationIds && filter.stationIds.length > 0) {
     conditions.push(
