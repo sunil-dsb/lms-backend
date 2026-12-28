@@ -239,7 +239,9 @@ export async function createSubcategory(
   return row;
 }
 
-export async function updateCategory(id: string, patch: CategoryPatchInput) {
+export function sanitizeCategoryPatch(
+  patch: CategoryPatchInput,
+): CategoryPatchInput {
   if (Object.keys(patch).length === 0) {
     throw Object.assign(
       new ApiError('Patch must include at least one field', 400),
@@ -286,10 +288,21 @@ export async function updateCategory(id: string, patch: CategoryPatchInput) {
     }
     clean.categoryIcon = v;
   }
+  if (Object.keys(clean).length === 0) {
+    throw Object.assign(
+      new ApiError('Patch must include at least one field', 400),
+      { errorCode: 'INVALID_INPUT' },
+    );
+  }
+  return clean;
+}
+
+export async function updateCategory(id: string, patch: CategoryPatchInput) {
+  const clean = sanitizeCategoryPatch(patch);
 
   const existing = await db
     .update(categories)
-    .set(patch)
+    .set(clean)
     .where(eq(categories.id, id))
     .returning({ id: categories.id });
 

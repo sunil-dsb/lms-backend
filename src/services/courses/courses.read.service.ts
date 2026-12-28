@@ -73,6 +73,7 @@ export async function getCourseById(id: string): Promise<CourseWithChapters> {
  */
 export async function getCourseVersions(
   courseId: string,
+  options?: { publishedOnly?: boolean },
 ): Promise<CourseWithChapters[]> {
   const [current] = await db
     .select()
@@ -88,14 +89,17 @@ export async function getCourseVersions(
 
   const rootId = current.rootCourseId ?? current.id;
 
+  const lineageCondition = or(
+    eq(trainingCourses.id, rootId),
+    eq(trainingCourses.rootCourseId, rootId),
+  );
   const versionCourses = await db
     .select()
     .from(trainingCourses)
     .where(
-      or(
-        eq(trainingCourses.id, rootId),
-        eq(trainingCourses.rootCourseId, rootId),
-      ),
+      options?.publishedOnly
+        ? and(lineageCondition, eq(trainingCourses.status, 'published'))
+        : lineageCondition,
     )
     .orderBy(desc(trainingCourses.version), desc(trainingCourses.updatedAt));
 

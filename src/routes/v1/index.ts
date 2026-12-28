@@ -1,5 +1,4 @@
 import express, { type Router } from 'express';
-import config from '../../config/index.ts';
 import authRoute from './auth.route.ts';
 import employeesRoute from './employees.route.ts';
 import proceduresRoute from './procedures.route.ts';
@@ -90,23 +89,16 @@ const defaultRoutes = [
   },
 ];
 
-const devRoutes: { path: string; route: Router }[] = [];
-
 defaultRoutes.forEach((route) => {
   router.use(route.path, route.route);
 });
 
-if (config.env === 'development') {
-  devRoutes.forEach((route) => {
-    router.use(route.path, route.route);
-  });
-}
-
 // Alias route: POST /api/v1/import/procedures
+// Same role set as POST /api/v1/procedures/import.
 router.post(
   '/import/procedures',
   requireAuth,
-  requireRoles(['super_admin']),
+  requireRoles(['super_admin', 'manager']),
   createLimiter({
     limit: 20,
     message: 'Too many procedure import requests, please try again later.',

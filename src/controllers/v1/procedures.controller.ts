@@ -344,10 +344,7 @@ export const getProcedure = catchAsync(
       isSuperAdmin: req.isSuperAdmin,
       trainingCourseId,
     });
-    if (
-      !procedure ||
-      (req.employee?.role === 'supervisor' && procedure.status !== 'published')
-    ) {
+    if (!procedure) {
       throw new ApiError('Procedure not found', 404, true, '', {
         code: 'NOT_FOUND',
       });
@@ -371,7 +368,10 @@ export const getProcedureVersions = catchAsync(
       });
     }
 
-    const versions = await proceduresService.getProcedureVersions(id);
+    const publishedOnly = !req.isSuperAdmin && req.employee?.role !== 'manager';
+    const versions = await proceduresService.getProcedureVersions(id, {
+      publishedOnly,
+    });
     res.status(200).json(
       ApiResponse.success('Procedure versions retrieved successfully', {
         versions,

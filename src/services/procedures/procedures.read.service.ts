@@ -104,9 +104,8 @@ async function checkSupervisorProcedureVisibility(
 }
 
 /** Fetch a single procedure by slug (used by the public doc view). Returns
- *  `null` when the slug doesn't match anything — the caller decides whether
- *  404 or just an empty result. Works for both drafts and published;
- *  status-based gating happens at the route layer. */
+ *  `null` when the slug doesn't match anything. Authors/oversight (super_admin,
+ *  manager) can read any status; everyone else only sees published rows. */
 export async function getProcedureBySlug(
   slug: string,
   actor?:
@@ -158,8 +157,9 @@ export async function getProcedureBySlug(
     actor?.role === 'super_admin' ||
     actor?.role === 'manager';
 
-  // Archived procedures are not visible to regular employees
-  if (!isAdmin && effectiveStatus === 'archived') {
+  // Non-admin viewers only ever see published procedures: drafts stay private
+  // to authors and archived rows (including expired promos) are hidden.
+  if (!isAdmin && effectiveStatus !== 'published') {
     return null;
   }
 
@@ -336,6 +336,7 @@ export async function markProcedureReviewed(
  */
 export async function getProcedureVersions(
   idOrSlug: string,
+  options?: { publishedOnly?: boolean },
 ): Promise<PublicProcedure[]> {
   const isUuid =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
@@ -375,12 +376,18 @@ export async function getProcedureVersions(
 
   const rootId = current.rootProcedureId ?? current.id;
 
+  const lineageCondition = or(
+    eq(procedures.id, rootId),
+    eq(procedures.rootProcedureId, rootId),
+  );
   const rows = await db
     .select({ proc: procedures, subcategory: subcategories })
     .from(procedures)
     .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
     .where(
-      or(eq(procedures.id, rootId), eq(procedures.rootProcedureId, rootId)),
+      options?.publishedOnly
+        ? and(lineageCondition, eq(procedures.status, 'published'))
+        : lineageCondition,
     )
     .orderBy(desc(procedures.version), desc(procedures.updatedAt));
 

@@ -86,7 +86,7 @@ coursesRoute.get(
 coursesRoute.get(
   '/:id/versions',
   requireAuth,
-  requireRoles(['super_admin', 'manager', 'supervisor', 'employee']),
+  requireRoles(['super_admin', 'manager', 'supervisor']),
   requireSupervisorPortalUnlocked,
   getCourseVersions,
 );

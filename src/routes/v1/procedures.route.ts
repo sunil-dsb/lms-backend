@@ -37,10 +37,11 @@ proceduresRoute.get('/assigned', requireAuth, getAssignedProcedures);
 proceduresRoute.post('/:id/review', requireAuth, markProcedureReviewed);
 
 // Procedure versions history route (must be before /:slug)
+// Authoring/oversight roles only: version bodies include unpublished drafts.
 proceduresRoute.get(
   '/:id/versions',
   requireAuth,
-  requireRoles(['super_admin', 'manager', 'supervisor', 'employee']),
+  requireRoles(['super_admin', 'manager', 'supervisor']),
   getProcedureVersions,
 );
 

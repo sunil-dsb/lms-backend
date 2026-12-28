@@ -210,7 +210,10 @@ export const getCourseVersions = catchAsync(
     }
 
     await assertSupervisorCompletedCourse(req, idValidation.data);
-    const versions = await coursesService.getCourseVersions(idValidation.data);
+    const publishedOnly = !req.isSuperAdmin && req.employee?.role !== 'manager';
+    const versions = await coursesService.getCourseVersions(idValidation.data, {
+      publishedOnly,
+    });
     res.status(200).json(
       ApiResponse.success('Course versions retrieved successfully', {
         versions,

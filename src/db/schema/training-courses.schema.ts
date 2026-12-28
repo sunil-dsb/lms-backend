@@ -50,6 +50,7 @@ export const trainingCourses = pgTable(
   },
   (t) => ({
     byStatus: index('training_courses_status_idx').on(t.status),
+    byRootCourse: index('training_courses_root_course_idx').on(t.rootCourseId),
     // Admin lists are ordered newest-updated first.
     byUpdatedAt: index('training_courses_updated_at_idx').on(t.updatedAt),
   }),

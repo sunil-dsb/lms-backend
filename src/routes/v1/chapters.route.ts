@@ -14,18 +14,19 @@ const chaptersRoute: Router = express.Router({ mergeParams: true });
 chaptersRoute.get('/', requireAuth, listChapters);
 chaptersRoute.get('/:id', requireAuth, getChapter);
 
-// Admin mutation routes (super_admin only)
+// Course authoring mutation routes (matches `canManageCourses`: super_admin + manager).
+// The course editor calls these endpoints to reorder and remove chapters.
 chaptersRoute.patch(
   '/reorder',
   requireAuth,
-  requireRoles(['super_admin']),
+  requireRoles(['super_admin', 'manager']),
   reorderChapters,
 );
 
 chaptersRoute.delete(
   '/:id',
   requireAuth,
-  requireRoles(['super_admin']),
+  requireRoles(['super_admin', 'manager']),
   deleteChapter,
 );
 
