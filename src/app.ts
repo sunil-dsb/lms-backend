@@ -17,25 +17,26 @@ const app: Express = express();
 //  Request Logging
 // -------------------------
 app.use(requestId);
-function formatTimestamp(d: Date): string {
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  return (
-    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
-    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-  );
-}
-// comment
 app.use((req: Request, res: Response, next) => {
   const start = Date.now();
   res.on('finish', () => {
-    const ms = Date.now() - start;
+    const durationMs = Date.now() - start;
     const url = req.originalUrl ?? req.url;
-    const code = res.statusCode;
-    const level = code >= 500 ? 'ERROR' : code >= 400 ? 'WARN ' : 'INFO ';
-    const line =
-      `${formatTimestamp(new Date())} ${level} ` +
-      `${req.method} ${url} -> ${code} (${ms}ms)`;
-    console.log(line);
+    const statusCode = res.statusCode;
+    const payload = {
+      requestId: req.id,
+      method: req.method,
+      url,
+      statusCode,
+      durationMs,
+    };
+    if (statusCode >= 500) {
+      logger.error(payload, 'request completed');
+    } else if (statusCode >= 400) {
+      logger.warn(payload, 'request completed');
+    } else {
+      logger.info(payload, 'request completed');
+    }
   });
   next();
 });

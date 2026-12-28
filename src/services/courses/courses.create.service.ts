@@ -95,22 +95,6 @@ export async function syncCourseStationAssignments(
         trainingCourseAssignments.employeeId,
       ],
     });
-
-  const [course] = await tx
-    .select({ assignUsers: trainingCourses.assignUsers })
-    .from(trainingCourses)
-    .where(eq(trainingCourses.id, courseId))
-    .limit(1);
-
-  const currentUsers = course?.assignUsers || [];
-  const updatedUsers = Array.from(new Set([...currentUsers, ...empIds]));
-  await tx
-    .update(trainingCourses)
-    .set({
-      assignUsers: updatedUsers,
-      updatedAt: new Date(),
-    })
-    .where(eq(trainingCourses.id, courseId));
 }
 
 /**
@@ -132,7 +116,6 @@ export async function createCourse(
         purposeEn: input.purposeEn,
         purposeEs: input.purposeEs,
         coverImage: input.coverImage ?? null,
-        assignUsers: input.assignUsers || [],
         stationIds: input.stationIds || [],
         status: 'published',
         createdBy: actor.userId || null,

@@ -244,6 +244,31 @@ export async function getProcedureBySlug(
 
   if (isAdmin) {
     pub.assignUsers = await resolveAssignedUsers(row.proc.assignUsers);
+    if (!pub.previousBodyEn && !pub.previousBodyEs) {
+      const [latestHistory] = await db
+        .select({
+          previousBlocksEn: procedureRevisionHistory.previousBlocksEn,
+          previousBlocksEs: procedureRevisionHistory.previousBlocksEs,
+        })
+        .from(procedureRevisionHistory)
+        .where(eq(procedureRevisionHistory.procedureId, row.proc.id))
+        .orderBy(desc(procedureRevisionHistory.revision))
+        .limit(1);
+      if (latestHistory) {
+        pub.previousBodyEn = latestHistory.previousBlocksEn
+          ? parseStoredBody(
+              latestHistory.previousBlocksEn,
+              `${row.proc.id}/latestPreviousBlocksEn`,
+            )
+          : null;
+        pub.previousBodyEs = latestHistory.previousBlocksEs
+          ? parseStoredBody(
+              latestHistory.previousBlocksEs,
+              `${row.proc.id}/latestPreviousBlocksEs`,
+            )
+          : null;
+      }
+    }
   } else {
     const employeeId = actor?.employeeId;
     pub.isDirectlyAssigned = Boolean(

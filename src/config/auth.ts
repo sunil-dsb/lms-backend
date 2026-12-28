@@ -69,21 +69,7 @@ export const auth = betterAuth({
           return;
         }
 
-        magicLinkUrls.set(email, url); // retained in-memory for Postman tests only
-
-        // Duplicate invite email disabled — employee.service.ts sends the single
-        // source-of-truth invite email (`addedToTeamTemplate`) via sendEmail.
-        // try {
-        //   const html = inviteEmailTemplate(emp.name, invitationUrl);
-        //   await sendEmail({
-        //     to: email,
-        //     subject: 'Welcome to Alimentaria Mexicana LMS',
-        //     html,
-        //   });
-        //   console.log(`[MAGIC LINK] Email sent successfully to ${email}`);
-        // } catch (error) {
-        //   console.error('[MAGIC LINK] Failed to send email:', error);
-        // }
+        magicLinkUrls.set(email, url); // read & deleted by employee-invites.service.ts
       },
     }),
 

@@ -8,8 +8,6 @@ import {
   ilike,
   or,
   count,
-  isNull,
-  isNotNull,
   inArray,
   sql,
 } from 'drizzle-orm';
@@ -21,6 +19,7 @@ import { db } from '../../db/client.ts';
 import {
   trainingCourses,
   trainingChapters,
+  trainingCourseAssignments,
   quiz,
   type TrainingCourseStatus,
 } from '../../db/index.ts';
@@ -171,20 +170,12 @@ export async function listCourses(params: {
     );
   }
 
+  const hasAssignments = sql`exists (select 1 from ${trainingCourseAssignments} where ${trainingCourseAssignments.courseId} = ${trainingCourses.id})`;
+
   if (assignment === 'assigned') {
-    conditions.push(
-      and(
-        isNotNull(trainingCourses.assignUsers),
-        sql`cardinality(${trainingCourses.assignUsers}) > 0`,
-      )!,
-    );
+    conditions.push(hasAssignments);
   } else if (assignment === 'unassigned') {
-    conditions.push(
-      or(
-        isNull(trainingCourses.assignUsers),
-        sql`cardinality(${trainingCourses.assignUsers}) = 0`,
-      )!,
-    );
+    conditions.push(sql`not ${hasAssignments}`);
   }
 
   if (search && search.trim().length > 0) {
@@ -209,6 +200,7 @@ export async function listCourses(params: {
         course: trainingCourses,
         chapterCount: count(trainingChapters.id),
         quizCount: count(trainingChapters.quizId),
+        assignedCount: sql<number>`(select count(*)::int from ${trainingCourseAssignments} where ${trainingCourseAssignments.courseId} = ${trainingCourses.id})`,
       })
       .from(trainingCourses)
       .leftJoin(
@@ -223,8 +215,8 @@ export async function listCourses(params: {
     db
       .select({
         all: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived')`,
-        assigned: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived' and ${trainingCourses.assignUsers} is not null and cardinality(${trainingCourses.assignUsers}) > 0)`,
-        unassigned: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived' and (${trainingCourses.assignUsers} is null or cardinality(${trainingCourses.assignUsers}) = 0))`,
+        assigned: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived' and ${hasAssignments})`,
+        unassigned: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived' and not ${hasAssignments})`,
         archived: sql<number>`count(*) filter (where ${trainingCourses.status} = 'archived')`,
       })
       .from(trainingCourses),
@@ -233,18 +225,13 @@ export async function listCourses(params: {
   const total = countResult[0]?.total ?? 0;
   const countsRow = countsResult[0];
 
-  const items: CourseListItem[] = rows.map((r) => {
-    const users = Array.isArray(r.course.assignUsers)
-      ? r.course.assignUsers
-      : [];
-    return {
-      ...r.course,
-      chapterCount: Number(r.chapterCount),
-      quizCount: Number(r.quizCount),
-      hasQuiz: Number(r.quizCount) > 0,
-      assignedCount: users.length,
-    };
-  });
+  const items: CourseListItem[] = rows.map((r) => ({
+    ...r.course,
+    chapterCount: Number(r.chapterCount),
+    quizCount: Number(r.quizCount),
+    hasQuiz: Number(r.quizCount) > 0,
+    assignedCount: Number(r.assignedCount),
+  }));
 
   const counts = {
     all: Number(countsRow?.all ?? 0),

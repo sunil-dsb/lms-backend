@@ -44,7 +44,6 @@ export async function syncEmployeeCourses(
     id: string;
     titleEn: string;
     contentRevision: number;
-    assignUsers: string[] | null;
     stationIds: string[] | null;
     locationIds: string[] | null;
     jobIds: string[] | null;
@@ -55,7 +54,6 @@ export async function syncEmployeeCourses(
       id: trainingCourses.id,
       titleEn: trainingCourses.titleEn,
       contentRevision: trainingCourses.contentRevision,
-      assignUsers: trainingCourses.assignUsers,
       stationIds: trainingCourses.stationIds,
       locationIds: trainingCourses.locationIds,
       jobIds: trainingCourses.jobIds,
@@ -183,17 +181,6 @@ export async function syncEmployeeCourses(
         ],
       })
       .returning({ courseId: trainingCourseAssignments.courseId });
-
-    const currentUsers = course.assignUsers || [];
-    if (!currentUsers.includes(employeeId)) {
-      await runner
-        .update(trainingCourses)
-        .set({
-          assignUsers: [...currentUsers, employeeId],
-          updatedAt: new Date(),
-        })
-        .where(eq(trainingCourses.id, course.id));
-    }
 
     // Only count (and later notify) rows we actually inserted — a concurrent
     // request may have assigned the same course first, in which case the

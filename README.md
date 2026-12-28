@@ -454,7 +454,7 @@ Note: some middleware and controllers (404 handler, `requireAuth`, `requireRoles
 
 - Upload route uses multer with in memory storage, size limited by `R2_UPLOAD_MAX_BYTES`.
 - The folder is chosen by mime type: `uploads/images/`, `uploads/videos/`, or `uploads/documents/`, with a random 16 character hex file name and the original extension.
-- The file is written to R2 with [src/lib/storage.ts](src/lib/storage.ts), the single storage client. Its endpoint is `R2_ENDPOINT` if set, otherwise it is built from `R2_ACCOUNT_ID`. Only letters and digits are kept in the file extension.
+- The file is written to R2 with [src/shared/utils/r2Client.ts](src/shared/utils/r2Client.ts), the single storage client. Its endpoint is `R2_ENDPOINT` if set, otherwise it is built from `R2_ACCOUNT_ID`. Only letters and digits are kept in the file extension.
 - If storage is not configured the API answers `503 STORAGE_NOT_CONFIGURED`; if R2 fails or is unreachable it answers `502 STORAGE_UNAVAILABLE` (details are logged).
 - The response `publicUrl` is `R2_PUBLIC_BASE_URL/<key>`.
 

@@ -169,6 +169,13 @@
       "when": 1797579286998,
       "tag": "0023_add_course_cover_image",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798359098114,
+      "tag": "0024_aspiring_mathemanic",
+      "breakpoints": true
     }
   ]
 }

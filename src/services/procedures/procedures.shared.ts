@@ -274,12 +274,7 @@ export async function assertValidAssignedEmployees(
   const assigned = await db
     .select({ id: employees.id, role: employees.role })
     .from(employees)
-    .where(
-      sql`${employees.id} = ANY(ARRAY[${sql.join(
-        ids.map((id) => sql`${id}::uuid`),
-        sql`, `,
-      )}])`,
-    );
+    .where(inArray(employees.id, ids));
 
   if (assigned.length !== ids.length) {
     throw Object.assign(

@@ -35,7 +35,6 @@ export const trainingCourses = pgTable(
     rootCourseId: uuid('root_course_id'),
     changeSummaryEn: text('change_summary_en'),
     changeSummaryEs: text('change_summary_es'),
-    assignUsers: uuid('assign_users').array(),
     stationIds: uuid('station_ids').array(),
     locationIds: uuid('location_ids').array(),
     jobIds: uuid('job_ids').array(),
@@ -85,7 +84,6 @@ export const createCourseInputSchema = z.object({
   purposeEn: z.string().trim().min(1, 'English purpose is required'),
   purposeEs: z.string().trim().min(1, 'Spanish purpose is required'),
   coverImage: z.string().url().nullable().optional(),
-  assignUsers: z.array(z.string().uuid()).optional(),
   stationIds: z.array(z.string().uuid()).optional(),
   /** Chapters can be supplied immediately on creation. */
   chapters: z.array(chapterInputSchema).default([]),
@@ -98,7 +96,6 @@ export const updateCourseInputSchema = z.object({
   purposeEn: z.string().trim().min(1).optional(),
   purposeEs: z.string().trim().min(1).optional(),
   coverImage: z.string().url().nullable().optional(),
-  assignUsers: z.array(z.string().uuid()).optional(),
   stationIds: z.array(z.string().uuid()).optional(),
   createNewVersion: z.boolean().default(false).optional(),
   changeSummaryEn: z.string().nullable().optional(),

@@ -1,7 +1,7 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import crypto from 'node:crypto';
 import * as notificationsService from '../notifications/notifications.service.ts';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
 import { procedures, procedureRevisionHistory } from '../../db/index.ts';
@@ -156,12 +156,7 @@ export async function updateProcedure(
     const assigned = await db
       .select({ id: employees.id, role: employees.role })
       .from(employees)
-      .where(
-        sql`${employees.id} = ANY(ARRAY[${sql.join(
-          input.assignUsers.map((uid) => sql`${uid}::uuid`),
-          sql`, `,
-        )}])`,
-      );
+      .where(inArray(employees.id, input.assignUsers));
 
     if (assigned.length !== input.assignUsers.length) {
       throw Object.assign(
@@ -276,13 +271,8 @@ export async function updateProcedure(
     }),
     ...(bodyEn !== undefined && { blocksEn: bodyEn }),
     ...(bodyEs !== undefined && { blocksEs: bodyEs }),
-    // Keep the prior body and revision history only for published procedures
-    // (draft edits must not trigger "Review changes" on first publish).
-    ...(existing.status !== 'draft' &&
-      procedureBodyChanged && {
-        previousBlocksEn: existing.blocksEn,
-        previousBlocksEs: existing.blocksEs,
-      }),
+    // Revision history is written to `procedure_revision_history` below for
+    // published procedures only (draft edits must not trigger "Review changes").
     ...(existing.status !== 'draft' &&
       contentOrQuizChanged && {
         contentRevision: (existing.contentRevision ?? 1) + 1,
@@ -290,8 +280,6 @@ export async function updateProcedure(
     ...(isFirstPublish && {
       createdAt: now,
       contentRevision: 1,
-      previousBlocksEn: null,
-      previousBlocksEs: null,
     }),
     ...(shouldBumpUpdatedAt && { updatedAt: now }),
   };
