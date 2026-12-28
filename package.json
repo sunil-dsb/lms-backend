@@ -2,6 +2,7 @@
   "name": "lms-backend",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@10.13.1",
   "description": "Alimentaria Mexicana LMS — backend API",
   "type": "module",
   "scripts": {

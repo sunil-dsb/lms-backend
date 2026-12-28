@@ -21,6 +21,7 @@ import { logger } from '../../config/logger.ts';
 import { syncEmployeeCourses } from '../courses/course-assignments.employee-progress.service.ts';
 import { evaluateSupervisorPortalAccess } from '../courses/supervisor-portal.service.ts';
 import * as notificationsService from '../notifications/notifications.service.ts';
+import { resetLoginForEmailChange } from './employee-email-change.service.ts';
 import { normalizeName } from './employee-invites.service.ts';
 import {
   notifyEmployeesAddedToSupervisors,
@@ -76,7 +77,9 @@ export async function updateEmployeeTransaction(
       })
       .from(employees)
       .where(eq(employees.id, id))
-      .limit(1);
+      .limit(1)
+      // An email change resets the login, so activation must not run alongside.
+      .for('update');
 
     if (!existing) {
       throw new ApiError('Employee not found', 404, true, '', {
@@ -186,6 +189,8 @@ export async function updateEmployeeTransaction(
     )
       changedFields.push('language preference');
 
+    let mustSetNewPassword = false;
+
     // Check email uniqueness if changed
     if (input.email && input.email !== existing.email) {
       const [emailHit] = await tx
@@ -220,19 +225,11 @@ export async function updateEmployeeTransaction(
         );
       }
 
-      // Sync the new email to Better Auth's user table
-      if (existing.userId) {
-        await tx
-          .update(user)
-          .set({ email: input.email })
-          .where(eq(user.id, existing.userId));
-      } else {
-        // If not linked yet, update any user row that was created with the old email
-        await tx
-          .update(user)
-          .set({ email: input.email })
-          .where(eq(user.email, existing.email));
-      }
+      mustSetNewPassword = await resetLoginForEmailChange(
+        tx,
+        existing,
+        input.email,
+      );
     }
 
     const employeeName = input.name ? normalizeName(input.name) : existing.name;
@@ -308,6 +305,7 @@ export async function updateEmployeeTransaction(
       .set({
         ...(input.name !== undefined && { name: employeeName }),
         ...(input.email !== undefined && { email: input.email }),
+        ...(mustSetNewPassword && { requirePasswordChange: true }),
         ...(input.locationId !== undefined && { locationId: input.locationId }),
         ...(input.accessLevel !== undefined && { role: input.accessLevel }),
         ...(input.startDate !== undefined && { startDate: input.startDate }),

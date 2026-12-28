@@ -1,7 +1,7 @@
 import { betterAuth } from 'better-auth';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 import bcrypt from 'bcryptjs';
-import { magicLink, bearer } from 'better-auth/plugins';
+import { magicLink } from 'better-auth/plugins';
 import { emailOTP } from 'better-auth/plugins/email-otp';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { db } from '../db/client.ts';
@@ -48,7 +48,6 @@ export const auth = betterAuth({
   //    Email is a synthetic `<employeeId>@lms.internal` and never sent anywhere,
   //    so email verification stays disabled.
   plugins: [
-    bearer(),
     magicLink({
       expiresIn: 60 * 60 * 24,
       sendMagicLink: async ({ email, url }) => {
@@ -117,9 +116,10 @@ export const auth = betterAuth({
   ],
   emailAndPassword: {
     enabled: true,
-    // Public self sign-up is not part of LMS. Invites create users through the
-    // magic-link plugin, so only the password provider is locked down.
-    disableSignUp: isProd,
+    // Public self sign-up is not part of LMS, in any environment: a user row
+    // nobody proved ownership of could be used to claim an invited employee.
+    // Invites create users through the magic-link plugin instead.
+    disableSignUp: true,
     requireEmailVerification: false,
     minPasswordLength: 8,
     autoSignIn: false, // we sign in explicitly from the activate controller
@@ -147,7 +147,7 @@ export const auth = betterAuth({
   //    reject the same cookie inside one SSR render. With one tenant and a
   //    handful of seats the per-request DB hit is negligible.
   session: {
-    expiresIn: 60 * 60 * 8, // 8 hours absolute
+    expiresIn: 60 * 60 * 8, // ends after 8 hours without activity
     updateAge: 60 * 15, // sliding: extend expiry every 15 min of activity
   },
 

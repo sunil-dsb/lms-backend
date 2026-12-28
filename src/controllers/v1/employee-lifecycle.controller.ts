@@ -53,9 +53,7 @@ export const resendInvite = catchAsync(
       return;
     }
 
-    // Better Auth automatically invalidates the old token when a new
-    // magic link is requested for the same email (verification table
-    // entries expire; new one replaces semantics via TTL).
+    // Sending a new invite cancels any earlier one for this email.
     const inviteUrl = await sendInviteMagicLink({
       email: employee.email,
       name: employee.name,

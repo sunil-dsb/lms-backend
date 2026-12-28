@@ -176,6 +176,20 @@
       "when": 1798359098114,
       "tag": "0024_aspiring_mathemanic",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798459519256,
+      "tag": "0025_lively_lenny_balinger",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798459865258,
+      "tag": "0026_drop_category_type",
+      "breakpoints": true
     }
   ]
 }

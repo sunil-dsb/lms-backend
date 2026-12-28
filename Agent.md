@@ -27,7 +27,7 @@ README.md explains what the system does. This file explains **where code goes, h
 | Web framework | Express 5                                                           |
 | Database      | PostgreSQL with the `postgres` (postgres.js) driver                 |
 | ORM           | Drizzle ORM, migrations with drizzle-kit                            |
-| Auth          | Better Auth (email + password, magic link, email OTP, bearer token) |
+| Auth          | Better Auth (email + password, magic link, email OTP)               |
 | Validation    | Zod v4                                                              |
 | Logging       | pino (`src/config/logger.ts`)                                       |
 | Email         | Resend                                                              |
@@ -241,7 +241,7 @@ Never edit a generated migration. Data changes (backfills) do not belong in migr
 
 ## 9. Auth, config, outside services
 
-- **Auth**: `requireAuth` (`src/middleware/require-auth.ts`) resolves the Better Auth session (cookie or `Authorization: Bearer`), loads the employee and sets `req.employee`. `requireRoles([...])` (`src/middleware/requireRoles.middleware.ts`) checks the role. Roles: `super_admin`, `manager`, `employee`.
+- **Auth**: `requireAuth` (`src/middleware/require-auth.ts`) resolves the Better Auth session from its cookie, loads the employee and sets `req.employee`. `requireRoles([...])` (`src/middleware/requireRoles.middleware.ts`) checks the role. Roles: `super_admin`, `manager`, `employee`.
 - **Super admin** = a Better Auth user with `user.role = 'super_admin'` and **no** employee row (`req.isSuperAdmin`, `req.employee.id === ''`). Grant it only with `pnpm admin:promote <email>`; sign-up can never set it. A user with neither an employee row nor that role gets 403.
 - Anything that writes a password itself must hash it with `hashPassword` from `better-auth/crypto`; Better Auth verifies with scrypt.
 - **Config**: every env var is declared in the Zod schema in `src/config/env.ts` and read as `config.<name>`. `process.env` appears nowhere else in `src/`. Add new variables to README's environment table too.

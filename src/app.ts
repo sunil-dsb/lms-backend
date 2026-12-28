@@ -89,7 +89,11 @@ app.set('trust proxy', 1);
 // -------------------------
 // Better Auth's built-in endpoints must be registered BEFORE express.json()
 // because it consumes the raw request stream.
-app.all('/api/auth/{*splat}', toNodeHandler(auth));
+// Only the two the website uses are public. The rest (session listing, email
+// change, direct sign-in, ...) would bypass the checks in /api/v1/auth.
+const betterAuthHandler = toNodeHandler(auth);
+app.get('/api/auth/magic-link/verify', betterAuthHandler);
+app.post('/api/auth/sign-out', betterAuthHandler);
 
 // Procedures carry two rich bilingual block bodies; real ones go well past
 // the 100kb default, so allow up to 2mb.

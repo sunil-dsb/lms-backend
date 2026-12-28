@@ -635,10 +635,11 @@ export const updateEmployee = catchAsync(
     );
 
     let inviteUrl: string | undefined = undefined;
+    // A new address has to be proven, and an active employee's old password no
+    // longer works, so both get a link to set a password.
     if (
-      existing &&
-      existing.email !== updated.email &&
-      (!updated.userId || updated.status === 'pending')
+      existing.email.toLowerCase() !== updated.email.toLowerCase() &&
+      updated.status !== 'deactivated'
     ) {
       inviteUrl = await sendInviteMagicLink({
         email: updated.email,

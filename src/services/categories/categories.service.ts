@@ -1,6 +1,17 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import crypto from 'node:crypto';
-import { asc, eq, count, ilike, or, and, inArray, sql, SQL } from 'drizzle-orm';
+import {
+  asc,
+  eq,
+  ne,
+  count,
+  ilike,
+  or,
+  and,
+  inArray,
+  sql,
+  SQL,
+} from 'drizzle-orm';
 import {
   formatPaginatedResult,
   type PaginatedResult,
@@ -36,6 +47,7 @@ export function publicCategory(
   };
 }
 
+/** Counts published and draft procedures per category; archived are left out. */
 export async function getProceduresCountForCategoryIds(
   categoryIds: string[],
 ): Promise<Map<string, number>> {
@@ -51,7 +63,12 @@ export async function getProceduresCountForCategoryIds(
     })
     .from(subcategories)
     .innerJoin(procedures, eq(procedures.subcategoryId, subcategories.id))
-    .where(inArray(subcategories.categoryId, categoryIds))
+    .where(
+      and(
+        inArray(subcategories.categoryId, categoryIds),
+        ne(procedures.status, 'archived'),
+      ),
+    )
     .groupBy(subcategories.categoryId);
 
   for (const row of countRows) {
@@ -332,6 +349,30 @@ export async function deleteCategory(id: string): Promise<void> {
       errorCode: 'CATEGORY_NOT_FOUND',
     });
   }
+
+  // Deleting a category cascades to its subcategories, which would clear the
+  // category of every procedure in them, archived ones included.
+  const [usage] = await db
+    .select({
+      total: sql<number>`count(*)::int`,
+      archived: sql<number>`count(*) filter (where ${procedures.status} = 'archived')::int`,
+    })
+    .from(procedures)
+    .innerJoin(subcategories, eq(procedures.subcategoryId, subcategories.id))
+    .where(eq(subcategories.categoryId, id));
+  const total = usage?.total ?? 0;
+  const archived = usage?.archived ?? 0;
+  if (total > 0) {
+    const archivedNote = archived > 0 ? ` (${archived} archived)` : '';
+    throw Object.assign(
+      new ApiError(
+        `Cannot delete: ${total} procedure(s)${archivedNote} still use this category. Move them to another category first.`,
+        409,
+      ),
+      { errorCode: 'CATEGORY_IN_USE' },
+    );
+  }
+
   await db.delete(categories).where(eq(categories.id, id));
 }
 

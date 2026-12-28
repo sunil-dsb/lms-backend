@@ -1,11 +1,18 @@
 import crypto from 'node:crypto';
-import { eq, count, ilike, sql } from 'drizzle-orm';
+import { and, eq, count, ilike, ne, sql } from 'drizzle-orm';
 import {
   formatPaginatedResult,
   type PaginatedResult,
 } from '../../shared/utils/pagination.ts';
 import { db } from '../../db/client.ts';
-import { stations, jobs, employees } from '../../db/index.ts';
+import {
+  stations,
+  jobs,
+  employees,
+  procedures,
+  trainingCourses,
+  trainingCourseAssignmentRules,
+} from '../../db/index.ts';
 import ApiError from '../../shared/utils/ApiError.ts';
 import {
   recordAudit,
@@ -159,7 +166,8 @@ export async function deleteStation(
     });
   }
 
-  const [empRefs, jobRefs] = await Promise.all([
+  // Archived procedures and courses deliberately don't block deletion.
+  const [empRefs, jobRefs, procRefs, courseRefs, ruleRefs] = await Promise.all([
     db
       .select({ c: sql<number>`count(*)::int` })
       .from(employees)
@@ -168,17 +176,53 @@ export async function deleteStation(
       .select({ c: sql<number>`count(*)::int` })
       .from(jobs)
       .where(sql`${id} = ANY(${jobs.stationIds})`),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(procedures)
+      .where(
+        and(
+          ne(procedures.status, 'archived'),
+          sql`${id} = ANY(${procedures.stationIds})`,
+        ),
+      ),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(trainingCourses)
+      .where(
+        and(
+          ne(trainingCourses.status, 'archived'),
+          sql`${id} = ANY(${trainingCourses.stationIds})`,
+        ),
+      ),
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(trainingCourseAssignmentRules)
+      .innerJoin(
+        trainingCourses,
+        eq(trainingCourseAssignmentRules.courseId, trainingCourses.id),
+      )
+      .where(
+        and(
+          ne(trainingCourses.status, 'archived'),
+          sql`${id} = ANY(${trainingCourseAssignmentRules.stationIds})`,
+        ),
+      ),
   ]);
 
-  const empCount = empRefs[0]?.c ?? 0;
-  const jobCount = jobRefs[0]?.c ?? 0;
-  if (empCount > 0 || jobCount > 0) {
-    const parts: string[] = [];
-    if (empCount > 0) parts.push(`${empCount} employee(s)`);
-    if (jobCount > 0) parts.push(`${jobCount} job role(s)`);
+  const blockers: [number, string][] = [
+    [empRefs[0]?.c ?? 0, 'employee(s)'],
+    [jobRefs[0]?.c ?? 0, 'job role(s)'],
+    [procRefs[0]?.c ?? 0, 'procedure(s)'],
+    [courseRefs[0]?.c ?? 0, 'course(s)'],
+    [ruleRefs[0]?.c ?? 0, 'course assignment rule(s)'],
+  ];
+  const parts = blockers
+    .filter(([total]) => total > 0)
+    .map(([total, label]) => `${total} ${label}`);
+  if (parts.length > 0) {
     throw Object.assign(
       new ApiError(
-        `Cannot delete: ${parts.join(' and ')} still reference this station.`,
+        `Cannot delete: ${parts.join(', ')} still reference this station.`,
         409,
       ),
       { errorCode: 'STATION_IN_USE' },

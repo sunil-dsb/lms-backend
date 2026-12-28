@@ -4,9 +4,7 @@ import { eq, and, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
-  user,
   account,
-  session,
   stations,
   jobs,
   verification,
@@ -18,6 +16,8 @@ import {
   resetPasswordWithOtpService,
   getSessionService,
 } from '../../services/auth/auth.service.ts';
+import { inviteIdentifier } from '../../services/auth/invite-tokens.service.ts';
+import { setEmployeePassword } from '../../services/auth/set-password.service.ts';
 import { completeProfileTransaction } from '../../services/employee/employee.service.ts';
 import config from '../../config/index.ts';
 import { hashPassword } from 'better-auth/crypto';
@@ -64,14 +64,10 @@ export const login = catchAsync(
       res.setHeader('Set-Cookie', result.setCookies);
     }
 
-    // Return the token in the body — client stores it and sends it on every
-    // subsequent request as:  Authorization: Bearer <token>
-    res.status(200).json(
-      ApiResponse.success('Login successful', {
-        token: result.token,
-        user: result.user,
-      }),
-    );
+    // The session token travels only in the HttpOnly cookie, never in the body.
+    res
+      .status(200)
+      .json(ApiResponse.success('Login successful', { user: result.user }));
   },
 );
 
@@ -107,190 +103,34 @@ export const setPassword = catchAsync(
       );
     }
 
-    // Find the linked employee.
-    const [employee] = await db
-      .select()
-      .from(employees)
-      .where(eq(employees.userId, userId))
-      .limit(1);
+    const { employeeId, firstActivation } = await setEmployeePassword(
+      userId,
+      password,
+    );
 
-    // If no employee row exists yet, the magic link just created the user but
-    // hasn't linked to an employee. Link them now using their email.z
-    if (!employee) {
-      const [userRow] = await db
-        .select({ email: user.email })
-        .from(user)
-        .where(eq(user.id, userId))
-        .limit(1);
+    // Auto-assign any station courses that exist for this employee
+    try {
+      await syncEmployeeStationCourses(employeeId);
+    } catch (err) {
+      console.error('Failed to sync station courses on set-password:', err);
+    }
 
-      if (!userRow)
-        throw new ApiError('User not found', 404, true, '', {
-          code: 'USER_NOT_FOUND',
-        });
-
-      const [emp] = await db
-        .select()
-        .from(employees)
-        .where(eq(employees.email, userRow.email))
-        .limit(1);
-
-      if (!emp)
-        throw new ApiError(
-          'No employee record found for this account.',
-          404,
-          true,
-          '',
-          {
-            code: 'EMPLOYEE_NOT_FOUND',
-          },
-        );
-
-      if (emp.status === 'deactivated')
-        throw new ApiError(
-          'This account has been deactivated.',
-          403,
-          true,
-          '',
-          {
-            code: 'EMPLOYEE_DEACTIVATED',
-          },
-        );
-
-      // Hash password and upsert into Better Auth's account table.
-      const passwordHash = await hashPassword(password);
-      const [existingAccount] = await db
-        .select({ id: account.id })
-        .from(account)
-        .where(
-          and(eq(account.userId, userId), eq(account.providerId, 'credential')),
-        )
-        .limit(1);
-
-      if (existingAccount) {
-        await db
-          .update(account)
-          .set({ password: passwordHash, updatedAt: new Date() })
-          .where(eq(account.id, existingAccount.id));
-      } else {
-        await db.insert(account).values({
-          id: crypto.randomUUID(),
-          accountId: userId,
-          providerId: 'credential',
-          userId,
-          password: passwordHash,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        });
-      }
-
-      await db.transaction(async (tx) => {
-        await tx
-          .update(employees)
-          .set({ userId, status: 'active', requirePasswordChange: false })
-          .where(eq(employees.id, emp.id));
-        await tx
-          .update(user)
-          .set({ emailVerified: true, name: emp.name })
-          .where(eq(user.id, userId!));
-      });
-
-      // Auto-assign any station courses that exist for this employee
+    // Apply future-hire course assignment rules (e.g., supervisor-only courses)
+    if (firstActivation) {
       try {
-        await syncEmployeeStationCourses(emp.id);
-      } catch (err) {
-        console.error('Failed to sync station courses on set-password:', err);
-      }
-
-      // Apply future-hire course assignment rules (e.g., supervisor-only courses)
-      try {
-        await applyFutureHireCourseRules(emp.id);
+        await applyFutureHireCourseRules(employeeId);
       } catch (err) {
         console.error(
           'Failed to apply future hire course rules on set-password:',
           err,
         );
       }
-
-      const [updated] = await db
-        .select()
-        .from(employees)
-        .where(eq(employees.id, emp.id))
-        .limit(1);
-
-      let stationDetails: { id: string; name: string }[] = [];
-      if (updated && updated.stationIds && updated.stationIds.length > 0) {
-        stationDetails = await db
-          .select({ id: stations.id, name: stations.name })
-          .from(stations)
-          .where(inArray(stations.id, updated.stationIds));
-      }
-
-      let jobDetails: { id: string; name: string }[] = [];
-      if (updated && updated.jobIds && updated.jobIds.length > 0) {
-        jobDetails = await db
-          .select({ id: jobs.id, name: jobs.name })
-          .from(jobs)
-          .where(inArray(jobs.id, updated.jobIds));
-      }
-
-      // Clear/revoke the magic link session so user logs in manually with their new password
-      await db.delete(session).where(eq(session.userId, userId!));
-
-      const cleanEmployee = publicEmployee(updated!);
-
-      // Check if profile is completed - redirect to complete-profile if not
-      const redirectPath = updated!.profileCompleted
-        ? `/${updated!.languagePref}/login?status=password_set&email=${encodeURIComponent(updated!.email)}`
-        : `/${updated!.languagePref}/complete-profile`;
-
-      return void res.status(200).json(
-        ApiResponse.success('Password set and account activated', {
-          employee: {
-            ...cleanEmployee,
-            stations: stationDetails,
-            jobs: jobDetails,
-          },
-          redirectTo: redirectPath,
-        }),
-      );
-    }
-
-    // Employee already linked — just update password + clear flag.
-    if (!employee.requirePasswordChange) {
-      throw new ApiError('Password has already been set.', 409, true, '', {
-        code: 'PASSWORD_ALREADY_SET',
-      });
-    }
-
-    const passwordHash = await hashPassword(password);
-    await db
-      .update(account)
-      .set({ password: passwordHash, updatedAt: new Date() })
-      .where(
-        and(eq(account.userId, userId), eq(account.providerId, 'credential')),
-      );
-
-    await db
-      .update(employees)
-      .set({ status: 'active', requirePasswordChange: false })
-      .where(eq(employees.id, employee.id));
-
-    await db
-      .update(user)
-      .set({ name: employee.name })
-      .where(eq(user.id, userId));
-
-    // Auto-assign any station courses that exist for this employee
-    try {
-      await syncEmployeeStationCourses(employee.id);
-    } catch (err) {
-      console.error('Failed to sync station courses on set-password:', err);
     }
 
     const [updated] = await db
       .select()
       .from(employees)
-      .where(eq(employees.id, employee.id))
+      .where(eq(employees.id, employeeId))
       .limit(1);
 
     let stationDetails: { id: string; name: string }[] = [];
@@ -308,9 +148,6 @@ export const setPassword = catchAsync(
         .from(jobs)
         .where(inArray(jobs.id, updated.jobIds));
     }
-
-    // Clear/revoke the magic link session so user logs in manually with their new password
-    await db.delete(session).where(eq(session.userId, userId));
 
     const cleanEmployee = publicEmployee(updated!);
 
@@ -465,7 +302,7 @@ export const lookupInvite = catchAsync(
     const [ver] = await db
       .select({ value: verification.value, expiresAt: verification.expiresAt })
       .from(verification)
-      .where(eq(verification.identifier, token))
+      .where(eq(verification.identifier, inviteIdentifier(token)))
       .limit(1);
 
     if (!ver) {
@@ -556,7 +393,7 @@ export const verifyInvite = catchAsync(
       const [ver] = await db
         .select({ value: verification.value })
         .from(verification)
-        .where(eq(verification.identifier, token))
+        .where(eq(verification.identifier, inviteIdentifier(token)))
         .limit(1);
 
       if (ver) {

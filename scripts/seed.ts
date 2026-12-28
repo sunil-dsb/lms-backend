@@ -15,9 +15,8 @@
 //      exists with email verified so they can log in immediately.
 //   6. Seeds categories + subcategories (seed-categories.ts).
 //
-// The seed NEVER sets a password. To log in as the master, open the printed
-// URL, enter the code, and choose a password. Better Auth's signUpEmail then
-// creates the user row at activation time.
+// For local development only: the super admin gets the fixed password printed
+// at the end of the run.
 // ============================================================================
 
 import * as dotenv from 'dotenv';
@@ -25,9 +24,14 @@ dotenv.config({ path: 'development.env' });
 import { closeDb } from '../src/db/client.ts';
 import { eq } from 'drizzle-orm';
 import { db } from '../src/db/client.ts';
-import { user, SUPER_ADMIN_USER_ROLE } from '../src/db/schema/index.ts';
-import { auth } from '../src/config/auth.ts';
+import {
+  account,
+  user,
+  SUPER_ADMIN_USER_ROLE,
+} from '../src/db/schema/index.ts';
+import { hashPassword } from 'better-auth/crypto';
 
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import process from 'node:process';
 import path from 'node:path';
@@ -59,18 +63,33 @@ async function ensureSuperAdminUser(): Promise<string> {
 
   console.log(`\n===========================================`);
   console.log(`Creating super admin user: ${email}...`);
-  const created = await auth.api.signUpEmail({
-    body: { email, password, name: 'Admin' },
+  // Sign-up is disabled, so write the rows directly: verified so they can log
+  // in immediately, and with the super admin role.
+  const userId = crypto.randomUUID();
+  const passwordHash = await hashPassword(password);
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    await tx.insert(user).values({
+      id: userId,
+      name: 'Admin',
+      email,
+      emailVerified: true,
+      role: SUPER_ADMIN_USER_ROLE,
+    });
+    await tx.insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: userId,
+      providerId: 'credential',
+      userId,
+      password: passwordHash,
+      createdAt: now,
+      updatedAt: now,
+    });
   });
-  // Mark as verified so they can login immediately, and grant super admin.
-  await db
-    .update(user)
-    .set({ emailVerified: true, role: SUPER_ADMIN_USER_ROLE })
-    .where(eq(user.id, created.user.id));
   console.log(
     `✅ Super admin user created! You can login with:\nEmail: ${email}\nPassword: ${password}`,
   );
-  return created.user.id;
+  return userId;
 }
 
 async function run(): Promise<void> {

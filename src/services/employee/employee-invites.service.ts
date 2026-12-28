@@ -1,10 +1,16 @@
-import { and, gt, desc, ilike } from 'drizzle-orm';
+import { and, gt, desc } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import { verification } from '../../db/index.ts';
 
 import type { LanguagePref } from '../../db/index.ts';
 import { auth, magicLinkUrls } from '../../config/auth.ts';
 import config from '../../config/index.ts';
+import {
+  cancelInvites,
+  cancelLeftoverLogin,
+  invitesForEmail,
+  inviteTokenFromIdentifier,
+} from '../auth/invite-tokens.service.ts';
 
 export function normalizeName(name: string): string {
   return name.trim().replace(/\s+/g, ' ').normalize('NFC');
@@ -71,6 +77,12 @@ export async function sendInviteMagicLink(input: {
     '[INVITE] magic link generated',
   );
 
+  // Only the newest invite may work, and nothing an earlier one created.
+  if (token) {
+    await cancelInvites(input.email, { keepToken: token });
+    await cancelLeftoverLogin(input.email);
+  }
+
   const inviteUrl = `${frontendUrl}/${input.languagePref}/invite/token?token=${token}`;
 
   const tpl = addedToTeamTemplate({
@@ -126,18 +138,13 @@ export async function getActiveInviteUrl(
   const [ver] = await db
     .select({ identifier: verification.identifier })
     .from(verification)
-    .where(
-      and(
-        ilike(verification.value, `%"email":"${email}"%`),
-        gt(verification.expiresAt, new Date()),
-      ),
-    )
+    .where(and(invitesForEmail(email), gt(verification.expiresAt, new Date())))
     .orderBy(desc(verification.createdAt))
     .limit(1);
 
   if (!ver) return undefined;
   const baseUrl = config.frontendBaseUrl.replace(/\/+$/, '');
-  return `${baseUrl}/${languagePref}/invite/token?token=${ver.identifier}`;
+  return `${baseUrl}/${languagePref}/invite/token?token=${inviteTokenFromIdentifier(ver.identifier)}`;
 }
 
 // ============================================================================

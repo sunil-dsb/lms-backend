@@ -30,7 +30,7 @@ The frontend is a separate app (Next.js style routes like `/{lang}/employee/home
 ## What the system does
 
 - **Employee onboarding by invite.** A super admin creates an employee. The system emails a magic link (via Resend). The employee clicks it, lands on the `/set-password` page, sets a password, temporary session tokens are revoked, and the employee is prompted to sign in with their active account.
-- **Login and sessions.** Email and password login backed by Better Auth. Sessions work with both an HttpOnly cookie and a Bearer token. Deactivated employees are strictly gated from logging in.
+- **Login and sessions.** Email and password login backed by Better Auth. Sessions use an HttpOnly cookie only. Deactivated employees are strictly gated from logging in.
 - **Password reset by OTP.** A 6 digit code is emailed and expires after 10 minutes.
 - **Organisation setup.** Locations (restaurants), stations (for example "Grill station"), and jobs (for example "Line Cook", each linked to a set of stations).
 - **Content library.** Categories and subcategories group content. Procedures are rich, block-based documents stored in both English and Spanish. Each procedure can be linked to a subcategory, a station, a quiz, and a list of assigned employees, and moves through `draft`, `published`, and `archived`.
@@ -49,7 +49,7 @@ The frontend is a separate app (Next.js style routes like `/{lang}/employee/home
 | Web framework   | Express 5                                                          |
 | Database        | PostgreSQL via `postgres` (postgres.js driver)                     |
 | ORM             | Drizzle ORM, migrations with drizzle-kit                           |
-| Auth            | Better Auth (email and password, magic link, email OTP, bearer)    |
+| Auth            | Better Auth (email and password, magic link, email OTP)            |
 | Validation      | Zod v4                                                             |
 | Email           | Resend                                                             |
 | File storage    | Cloudflare R2 through `@aws-sdk/client-s3`                         |
@@ -223,7 +223,8 @@ db schema   table definitions only
 
 ### Better Auth setup ([src/lib/auth.ts](src/lib/auth.ts))
 
-- Plugins: `bearer` (token in `Authorization` header), `magicLink` (invites, valid 24 hours), `emailOTP` (password reset, 6 digits, 10 minutes)
+- Public Better Auth endpoints: only `GET /api/auth/magic-link/verify` and `POST /api/auth/sign-out`. Everything else goes through `/api/v1/auth`.
+- Plugins: `magicLink` (invites, valid 24 hours), `emailOTP` (password reset, 6 digits, 10 minutes)
 - Sessions last 8 hours and slide forward every 15 minutes of activity. No cookie cache, so every request hits the database for a consistent answer.
 - In production cookies use the `__Host-` prefix and are `Secure`. Always `HttpOnly` and `SameSite=Lax`.
 - Email verification is turned off. Users are marked verified by the backend when they activate.
@@ -245,7 +246,7 @@ db schema   table definitions only
 
 Roles are `super_admin`, `manager`, `employee` (defined in [src/db/schema/employees.schema.ts](src/db/schema/employees.schema.ts)).
 
-- **`requireAuth`** ([src/middleware/require-auth.ts](src/middleware/require-auth.ts)) - validates the session (cookie or Bearer token), loads the linked employee, and rejects inactive employees with `401`. A user with **no employee row** is a **super admin** only when `user.role = 'super_admin'` (`req.isSuperAdmin = true`, `req.employee.id = ''`). Any other user without an employee row, for example a self sign-up, gets `403`.
+- **`requireAuth`** ([src/middleware/require-auth.ts](src/middleware/require-auth.ts)) - validates the session cookie, loads the linked employee, and rejects inactive employees with `401`. A user with **no employee row** is a **super admin** only when `user.role = 'super_admin'` (`req.isSuperAdmin = true`, `req.employee.id = ''`). Any other user without an employee row, for example a self sign-up, gets `403`.
 - **Making someone a super admin:** `pnpm admin:promote <email>` (or `--revoke`). The role cannot be set through sign-up. The seed does this for the dev admin automatically.
 - **`requireRoles([...])`** ([src/shared/middleware/requireRoles.middleware.ts](src/shared/middleware/requireRoles.middleware.ts)) - checks the role, active status, and fills `req.employee`.
 - Optional header `X-Device-Mode: shared` marks a kiosk or shared device. It is exposed as `deviceMode` on the request and in `/me`.
@@ -293,7 +294,7 @@ Delete rules worth knowing:
 
 ## API reference
 
-Base path: `/api/v1`. Auth means a valid session cookie or `Authorization: Bearer <token>`. List endpoints accept `?page=1&limit=10&search=text` and return a `meta` object with `page`, `limit`, `total`, `totalPages`.
+Base path: `/api/v1`. Auth means a valid session cookie. List endpoints accept `?page=1&limit=10&search=text` and return a `meta` object with `page`, `limit`, `total`, `totalPages`.
 
 ### Auth - `/api/v1/auth`
 

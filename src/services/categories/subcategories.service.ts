@@ -1,6 +1,6 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import crypto from 'node:crypto';
-import { eq, asc, count, ilike, or, and, SQL } from 'drizzle-orm';
+import { eq, asc, count, ilike, or, and, sql, SQL } from 'drizzle-orm';
 import {
   formatPaginatedResult,
   type PaginatedResult,
@@ -11,6 +11,7 @@ import {
   subcategories,
   type SubcategoryStatus,
 } from '../../db/schema/subcategories.schema.ts';
+import { procedures } from '../../db/schema/procedures.schema.ts';
 
 export interface PublicSubcategory {
   id: string;
@@ -186,6 +187,29 @@ export async function deleteSubcategory(id: string): Promise<void> {
       errorCode: 'SUBCATEGORY_NOT_FOUND',
     });
   }
+
+  // Archived procedures block too: the FK is ON DELETE SET NULL, so they would
+  // lose their category for good and be restored without one.
+  const [usage] = await db
+    .select({
+      total: sql<number>`count(*)::int`,
+      archived: sql<number>`count(*) filter (where ${procedures.status} = 'archived')::int`,
+    })
+    .from(procedures)
+    .where(eq(procedures.subcategoryId, id));
+  const total = usage?.total ?? 0;
+  const archived = usage?.archived ?? 0;
+  if (total > 0) {
+    const archivedNote = archived > 0 ? ` (${archived} archived)` : '';
+    throw Object.assign(
+      new ApiError(
+        `Cannot delete: ${total} procedure(s)${archivedNote} still use this subcategory. Move them to another subcategory first.`,
+        409,
+      ),
+      { errorCode: 'SUBCATEGORY_IN_USE' },
+    );
+  }
+
   await db.delete(subcategories).where(eq(subcategories.id, id));
 }
 

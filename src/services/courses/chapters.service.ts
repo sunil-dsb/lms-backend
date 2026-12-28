@@ -12,6 +12,7 @@ import {
   type ReorderChaptersInput,
 } from '../../db/index.ts';
 import { logger } from '../../config/logger.ts';
+import { moveLearnersOffRemovedChapters } from './chapter-progress.ts';
 import {
   recordAudit,
   diffChanges,
@@ -491,21 +492,23 @@ export async function deleteChapter(
 
     const targetCourseId = existing.courseId;
 
-    await tx.delete(trainingChapters).where(eq(trainingChapters.id, chapterId));
-
-    // Resequence remaining chapters to ensure 1, 2, 3... sequence
-    const remaining = await tx
-      .select({ id: trainingChapters.id })
+    const chapters = await tx
+      .select({ id: trainingChapters.id, number: trainingChapters.number })
       .from(trainingChapters)
       .where(eq(trainingChapters.courseId, targetCourseId))
       .orderBy(asc(trainingChapters.number));
+    // Remaining chapters keep a 1, 2, 3... sequence.
+    const remaining = chapters
+      .filter((ch) => ch.id !== chapterId)
+      .map((ch, index) => ({ id: ch.id, number: index + 1 }));
 
-    for (let i = 0; i < remaining.length; i++) {
-      const ch = remaining[i];
-      if (!ch) continue;
+    await moveLearnersOffRemovedChapters(tx, chapters, remaining);
+    await tx.delete(trainingChapters).where(eq(trainingChapters.id, chapterId));
+
+    for (const ch of remaining) {
       await tx
         .update(trainingChapters)
-        .set({ number: i + 1 })
+        .set({ number: ch.number })
         .where(eq(trainingChapters.id, ch.id));
     }
 

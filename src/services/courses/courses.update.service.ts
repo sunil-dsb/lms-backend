@@ -8,6 +8,7 @@ import {
   isNotNull,
   inArray,
   or,
+  sql,
 } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
@@ -36,6 +37,7 @@ import {
   hasChapterContentChanged,
   loadChapterQuizQuestions,
 } from './courses.shared.ts';
+import { moveLearnersOffRemovedChapters } from './chapter-progress.ts';
 import { syncCourseStationAssignments } from './courses.create.service.ts';
 import { pruneCourseVersions } from '../versioning/version-limit.service.ts';
 
@@ -143,9 +145,10 @@ export async function updateCourse(
       throw new ApiError('Failed to update training course', 500);
     }
 
-    // If chapters are supplied, sync them (delete and reinsert to keep ordering consistent).
-    // Snapshot the old set first: the delete destroys the only "before"
-    // state the audit diff could compare against (block edits live here).
+    // If chapters are supplied, sync them in place. Existing rows are updated,
+    // never recreated: learners' current_chapter_id points at them.
+    // Snapshot the old set first: it is the only "before" state the audit diff
+    // can compare against (block edits live here).
     let chapterChanges: AuditChanges = {};
     let beforeChapters: BeforeChapter[] = [];
     if (input.chapters !== undefined) {
@@ -168,55 +171,88 @@ export async function updateCourse(
         .from(trainingChapters)
         .where(eq(trainingChapters.courseId, id));
 
+      const sentIds = new Set(input.chapters.map((ch) => ch.id));
+      const chapterValues = input.chapters.map((ch, idx) => {
+        const chapterNumber = ch.number || idx + 1;
+        const sameNumber = beforeChapters.find(
+          (item) => item.number === chapterNumber,
+        );
+        const previous =
+          (ch.id
+            ? beforeChapters.find((item) => item.id === ch.id)
+            : undefined) ?? sameNumber;
+        // A chapter sent without an id is the existing one with its number,
+        // unless that one was sent separately.
+        const chapterId =
+          ch.id ??
+          (sameNumber && !sentIds.has(sameNumber.id)
+            ? sameNumber.id
+            : crypto.randomUUID());
+        const nextContent = {
+          number: chapterNumber,
+          titleEn: ch.titleEn,
+          titleEs: ch.titleEs,
+          subtitleEn: ch.subtitleEn || '',
+          subtitleEs: ch.subtitleEs || '',
+          blocks: ch.blocks || [],
+          procedureId: ch.procedureId || null,
+          quizId: ch.quizId || null,
+          minCorrectAnswers: ch.minCorrectAnswers ?? null,
+        };
+        const unchanged =
+          previous &&
+          Object.keys(nextContent).every(
+            (key) =>
+              JSON.stringify(nextContent[key as keyof typeof nextContent]) ===
+              JSON.stringify(previous[key as keyof typeof previous]),
+          );
+        return {
+          id: chapterId,
+          courseId: id,
+          ...nextContent,
+          contentRevision: unchanged
+            ? (previous?.contentRevision ?? 1)
+            : (existing.contentRevision ?? 1) + 1,
+          previousBlocks:
+            previous &&
+            JSON.stringify(nextContent.blocks) !==
+              JSON.stringify(previous.blocks)
+              ? previous.blocks
+              : (previous?.previousBlocks ?? null),
+          updatedAt: unchanged ? previous.updatedAt : updateTimestamp,
+        };
+      });
+
+      // Move current numbers out of the way: (course, number) is unique.
       await tx
-        .delete(trainingChapters)
+        .update(trainingChapters)
+        .set({ number: sql`-${trainingChapters.number}` })
         .where(eq(trainingChapters.courseId, id));
 
-      if (input.chapters.length > 0) {
-        const chapterValues = input.chapters.map((ch, idx) => {
-          const chapterNumber = ch.number || idx + 1;
-          const previous =
-            (ch.id
-              ? beforeChapters.find((item) => item.id === ch.id)
-              : undefined) ??
-            beforeChapters.find((item) => item.number === chapterNumber);
-          const nextContent = {
-            number: chapterNumber,
-            titleEn: ch.titleEn,
-            titleEs: ch.titleEs,
-            subtitleEn: ch.subtitleEn || '',
-            subtitleEs: ch.subtitleEs || '',
-            blocks: ch.blocks || [],
-            procedureId: ch.procedureId || null,
-            quizId: ch.quizId || null,
-            minCorrectAnswers: ch.minCorrectAnswers ?? null,
-          };
-          const unchanged =
-            previous &&
-            Object.keys(nextContent).every(
-              (key) =>
-                JSON.stringify(nextContent[key as keyof typeof nextContent]) ===
-                JSON.stringify(previous[key as keyof typeof previous]),
-            );
-          return {
-            ...(ch.id ? { id: ch.id } : {}),
-            courseId: id,
-            ...nextContent,
-            contentRevision: unchanged
-              ? (previous?.contentRevision ?? 1)
-              : (existing.contentRevision ?? 1) + 1,
-            previousBlocks:
-              previous &&
-              JSON.stringify(nextContent.blocks) !==
-                JSON.stringify(previous.blocks)
-                ? previous.blocks
-                : (previous?.previousBlocks ?? null),
-            updatedAt: unchanged ? previous.updatedAt : updateTimestamp,
-          };
-        });
+      const existingIds = new Set(beforeChapters.map((ch) => ch.id));
+      const notYetSaved = new Set(existingIds);
+      for (const values of chapterValues) {
+        // An id sent twice falls through to the insert and is rejected there.
+        if (notYetSaved.delete(values.id)) {
+          await tx
+            .update(trainingChapters)
+            .set(values)
+            .where(eq(trainingChapters.id, values.id));
+        } else {
+          await tx.insert(trainingChapters).values(values);
+        }
+      }
 
-        await tx.insert(trainingChapters).values(chapterValues);
+      await moveLearnersOffRemovedChapters(tx, beforeChapters, chapterValues);
+      const keptIds = new Set(chapterValues.map((ch) => ch.id));
+      const removedIds = [...existingIds].filter((key) => !keptIds.has(key));
+      if (removedIds.length > 0) {
+        await tx
+          .delete(trainingChapters)
+          .where(inArray(trainingChapters.id, removedIds));
+      }
 
+      if (chapterValues.length > 0) {
         const [firstCh] = await tx
           .select({ id: trainingChapters.id })
           .from(trainingChapters)

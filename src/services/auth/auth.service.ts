@@ -52,9 +52,23 @@ export interface LoginServiceInput {
 export interface LoginServiceResult {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   user: any;
-  // Raw session token — client stores and sends as: Authorization: Bearer <token>
-  token: string;
   setCookies?: string[];
+}
+
+// Better Auth renews the session row while a person is active, but the renewed
+// cookie never reaches the browser: sessions are read through auth.api, often
+// during server rendering. So the login cookie must outlive the session. The
+// session row still decides, and ends after 8 hours without activity.
+const LOGIN_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
+
+async function extendSessionCookie(cookies: string[]): Promise<string[]> {
+  const { authCookies } = await auth.$context;
+  const prefix = `${authCookies.sessionToken.name}=`;
+  return cookies.map((cookie) =>
+    cookie.startsWith(prefix)
+      ? cookie.replace(/Max-Age=\d+/i, `Max-Age=${LOGIN_COOKIE_MAX_AGE}`)
+      : cookie,
+  );
 }
 
 export async function loginUser(
@@ -76,12 +90,9 @@ export async function loginUser(
     );
   }
 
-  // better-auth returns { token, user } where token is the raw opaque
-  // session token the client can send as: Authorization: Bearer <token>
   const data = await signInResponse.json();
-  const token: string | undefined = data?.token;
 
-  if (!token) {
+  if (!data?.token) {
     throw new ApiError('Sign-in failed; please try again.', 401, true, '', {
       code: 'SIGN_IN_FAILED',
     });
@@ -113,8 +124,9 @@ export async function loginUser(
 
   return {
     user: data.user,
-    token,
-    setCookies: signInResponse.headers.getSetCookie(),
+    setCookies: await extendSessionCookie(
+      signInResponse.headers.getSetCookie(),
+    ),
   };
 }
 

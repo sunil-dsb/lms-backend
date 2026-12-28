@@ -1,0 +1,6 @@
+ALTER TABLE "training_course_assignment_rules" ADD CONSTRAINT "training_course_assignment_rules_location_id_locations_id_fk" FOREIGN KEY ("location_id") REFERENCES "public"."locations"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "training_course_assignment_rules" ADD CONSTRAINT "training_course_assignment_rules_supervisor_id_employees_id_fk" FOREIGN KEY ("supervisor_id") REFERENCES "public"."employees"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "training_course_assignment_rules" ADD CONSTRAINT "training_course_assignment_rules_created_by_user_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "procedures_root_procedure_idx" ON "procedures" USING btree ("root_procedure_id");--> statement-breakpoint
+CREATE INDEX "training_courses_root_course_idx" ON "training_courses" USING btree ("root_course_id");--> statement-breakpoint
+CREATE INDEX "training_course_assignments_override_until_idx" ON "training_course_assignments" USING btree ("override_until");
