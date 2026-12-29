@@ -35,7 +35,7 @@ The frontend is a separate app (Next.js style routes like `/{lang}/employee/home
 - **Organisation setup.** Locations (restaurants), stations (for example "Grill station"), and jobs (for example "Line Cook", each linked to a set of stations).
 - **Content library.** Categories and subcategories group content. Procedures are rich, block-based documents stored in both English and Spanish. Each procedure can be linked to a subcategory, a station, a quiz, and a list of assigned employees, and moves through `draft`, `published`, and `archived`.
 - **Promotional dishes.** Procedures can be scheduled as limited-time specials with `promoStartsAt` and `promoExpiresAt`. Active promo dishes are visible kitchen-wide, filterable via `GET /api/v1/procedures/assigned?scope=promos`, and automatically archived upon expiration.
-- **Quizzes & batch answer verification.** Quizzes support both standard Multiple Choice and Arrange in Sequence questions. The backend provides `POST /api/v1/quizzes/:id/check-answers` to evaluate all questions for a chapter in a single batch call.
+- **Quizzes & batch answer verification.** Quizzes support both standard Multiple Choice and Arrange in Sequence questions. Chapter quizzes are marked by the server when the chapter is completed (`POST /api/v1/courses/:id/chapters/:chapterId/complete` with `{ answers: [...] }`), and only managers and admins receive the correct answers.
 - **Media and document uploads.** Images, videos, and PDF documents are uploaded to Cloudflare R2 (S3 compatible storage) and served from a public URL.
 
 ---
@@ -99,27 +99,27 @@ On startup the server also runs `select 1` against the database and exits if tha
 
 Config is loaded from **`development.env`** outside production only, and validated with Zod at boot. In production every value must come from the real environment; the app refuses to start and names the missing variable. The `.env` file in the root is **not** read by the app.
 
-| Variable                | Required | Default                 | Purpose                                                                  |
-| ----------------------- | -------- | ----------------------- | ------------------------------------------------------------------------ |
-| `NODE_ENV`              | no       | `development`           | `development`, `production`, or `test`                                   |
-| `PORT`                  | no       | `8000`                  | HTTP port                                                                |
-| `DATABASE_URL`          | yes      | -                       | PostgreSQL connection string                                             |
-| `BETTER_AUTH_SECRET`    | yes      | -                       | Signing secret, 32 or more random characters (required in production)    |
-| `BETTER_AUTH_URL`       | prod     | -                       | Public HTTPS base URL of this API, used for magic link redirects         |
-| `FRONTEND_BASE_URL`     | prod     | `http://localhost:3000` | Public HTTPS frontend origin. Used for CORS, trusted origins, email links |
-| `CORS_ORIGINS`          | no       | -                       | Extra comma-separated allowed origins (for example a `www` host)         |
+| Variable                | Required | Default                 | Purpose                                                                                                      |
+| ----------------------- | -------- | ----------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `NODE_ENV`              | no       | `development`           | `development`, `production`, or `test`                                                                       |
+| `PORT`                  | no       | `8000`                  | HTTP port                                                                                                    |
+| `DATABASE_URL`          | yes      | -                       | PostgreSQL connection string                                                                                 |
+| `BETTER_AUTH_SECRET`    | yes      | -                       | Signing secret, 32 or more random characters (required in production)                                        |
+| `BETTER_AUTH_URL`       | prod     | -                       | Public HTTPS base URL of this API, used for magic link redirects                                             |
+| `FRONTEND_BASE_URL`     | prod     | `http://localhost:3000` | Public HTTPS frontend origin. Used for CORS, trusted origins, email links                                    |
+| `CORS_ORIGINS`          | no       | -                       | Extra comma-separated allowed origins (for example a `www` host)                                             |
 | `COOKIE_DOMAIN`         | no       | derived                 | Shared cookie domain (e.g. `.baysics.app`). Defaults to the parent domain of `BETTER_AUTH_URL` in production |
-| `RESEND_API_KEY`        | no       | -                       | Needed to actually send invite and OTP emails                            |
-| `R2_ACCOUNT_ID`         | no       | -                       | Cloudflare account id                                                    |
-| `R2_ENDPOINT`           | no       | -                       | Optional. Defaults to `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com` |
-| `R2_ACCESS_KEY_ID`      | no       | -                       | R2 access key                                                            |
-| `R2_SECRET_ACCESS_KEY`  | no       | -                       | R2 secret key                                                            |
-| `R2_BUCKET`             | no       | -                       | Bucket name                                                              |
-| `R2_PUBLIC_BASE_URL`    | no       | -                       | Public URL prefix for uploaded files                                     |
-| `R2_UPLOAD_TTL_SECONDS` | no       | `600`                   | Reserved for presigned uploads                                           |
-| `R2_UPLOAD_MAX_BYTES`   | no       | `10485760` (10 MB)      | Max size for a direct upload                                             |
-| `GOOGLE_AI_API_KEY`     | no       | -                       | Reserved for AI extraction (not used by any route yet)                   |
-| `GEMINI_MODEL`          | no       | `gemini-3.6-flash`      | Reserved for AI extraction                                               |
+| `RESEND_API_KEY`        | no       | -                       | Needed to actually send invite and OTP emails                                                                |
+| `R2_ACCOUNT_ID`         | no       | -                       | Cloudflare account id                                                                                        |
+| `R2_ENDPOINT`           | no       | -                       | Optional. Defaults to `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`                                     |
+| `R2_ACCESS_KEY_ID`      | no       | -                       | R2 access key                                                                                                |
+| `R2_SECRET_ACCESS_KEY`  | no       | -                       | R2 secret key                                                                                                |
+| `R2_BUCKET`             | no       | -                       | Bucket name                                                                                                  |
+| `R2_PUBLIC_BASE_URL`    | no       | -                       | Public URL prefix for uploaded files                                                                         |
+| `R2_UPLOAD_TTL_SECONDS` | no       | `600`                   | Reserved for presigned uploads                                                                               |
+| `R2_UPLOAD_MAX_BYTES`   | no       | `10485760` (10 MB)      | Max size for a direct upload                                                                                 |
+| `GOOGLE_AI_API_KEY`     | no       | -                       | Reserved for AI extraction (not used by any route yet)                                                       |
+| `GEMINI_MODEL`          | no       | `gemini-3.6-flash`      | Reserved for AI extraction                                                                                   |
 
 Never commit `development.env` or `.env`. Both are listed in `.gitignore`.
 
@@ -369,13 +369,12 @@ New passwords need 8 or more characters with a lowercase letter, an uppercase le
 
 ### Quizzes - `/api/v1/quizzes`
 
-| Method | Path                 | Access      | Notes                                                                                                                                   |
-| ------ | -------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/`                  | session     | List quizzes                                                                                                                            |
-| GET    | `/:id`               | session     | Get single quiz with questions                                                                                                          |
-| POST   | `/`                  | super_admin | Create quiz with `{ nameEn, nameEs, quizType?, questions[] }` (supports `multiple_choice` and `sequence`)                               |
-| POST   | `/:id/check-answer`  | session     | Checks answer for a single question (`{ questionId, selectedChoiceId?, sequenceOrder? }`)                                               |
-| POST   | `/:id/check-answers` | session     | Batch verification: checks all question answers at once (`{ answers: [...] }`). Returns score, pass status, and per-question evaluation |
+| Method | Path                | Access      | Notes                                                                                                                           |
+| ------ | ------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/`                 | manager+    | List quizzes                                                                                                                    |
+| GET    | `/:id`              | session     | Get single quiz with questions                                                                                                  |
+| POST   | `/`                 | super_admin | Create quiz with `{ nameEn, nameEs, quizType?, questions[] }` (supports `multiple_choice` and `sequence`)                       |
+| POST   | `/:id/check-answer` | session     | Checks one practice answer (`{ questionId, choiceId?, sequenceOrder? }`); refused while a course still has to be passed with it |
 
 ### Uploads - `/api/v1/uploads` (super_admin)
 
