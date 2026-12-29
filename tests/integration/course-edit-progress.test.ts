@@ -31,7 +31,7 @@ describe('editing a course keeps learner progress', () => {
         nameEn: 'Q',
         nameEs: 'Q',
         quizType: 'course',
-        questions: [{ id: 'q1' }],
+        questions: [{ id: 'q1', correctChoiceId: 'a' }],
       })
       .returning({ id: quiz.id });
     quizId = row!.id;
@@ -205,11 +205,13 @@ describe('editing a course keeps learner progress', () => {
 
   it('lets the learner finish the course after an edit', async () => {
     await save(ids.map((id, i) => chapter(id, i + 1, `Edited ${i + 1}`)));
-    await completeCurrentChapter(courseId, ids[2]!, fixture.empA.id);
+    const answers = [{ questionId: 'q1', choiceId: 'a' }];
+    await completeCurrentChapter(courseId, ids[2]!, fixture.empA.id, answers);
     const result = await completeCurrentChapter(
       courseId,
       ids[3]!,
       fixture.empA.id,
+      answers,
     );
     assert.ok(result.courseCompletedAt);
   });

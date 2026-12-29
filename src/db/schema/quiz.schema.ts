@@ -215,9 +215,7 @@ export const checkAnswerInputSchema = z.object({
 });
 export type CheckAnswerInput = z.infer<typeof checkAnswerInputSchema>;
 
-export const checkBatchAnswersInputSchema = z.object({
-  answers: z.array(checkAnswerInputSchema),
+/** Body for finishing a chapter. A chapter without a quiz sends no answers. */
+export const completeChapterInputSchema = z.object({
+  answers: z.array(checkAnswerInputSchema).max(500).optional(),
 });
-export type CheckBatchAnswersInput = z.infer<
-  typeof checkBatchAnswersInputSchema
->;

@@ -7,7 +7,6 @@ import {
   updateQuiz,
   deleteQuiz,
   checkAnswer,
-  checkBatchAnswers,
   generateQuizFromProcedure,
   generateQuizFromChapter,
 } from '../../controllers/v1/quiz.controller.ts';
@@ -40,12 +39,23 @@ quizRoute.post(
   generateQuizFromChapter,
 );
 
-// Public read routes (any logged-in employee)
-quizRoute.get('/', requireAuth, listQuizzes);
-quizRoute.get('/refs', requireAuth, listQuizRefs);
+// The lists include the correct answers, so only quiz authors may read them.
+quizRoute.get(
+  '/',
+  requireAuth,
+  requireRoles(['super_admin', 'manager']),
+  listQuizzes,
+);
+quizRoute.get(
+  '/refs',
+  requireAuth,
+  requireRoles(['super_admin', 'manager']),
+  listQuizRefs,
+);
+
+// One quiz, for any signed-in person. Answers are removed for non-authors.
 quizRoute.get('/:id', requireAuth, getQuiz);
 quizRoute.post('/:id/check-answer', requireAuth, checkAnswer);
-quizRoute.post('/:id/check-answers', requireAuth, checkBatchAnswers);
 
 // Admin & Manager mutation routes
 quizRoute.post(

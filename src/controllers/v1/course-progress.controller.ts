@@ -3,6 +3,7 @@ import ApiResponse from '../../shared/utils/ApiResponse.ts';
 import ApiError from '../../shared/utils/ApiError.ts';
 import catchAsync from '../../shared/utils/catchAsync.ts';
 import * as courseAssignmentsService from '../../services/courses/course-assignments.service.ts';
+import { completeChapterInputSchema } from '../../db/schema/quiz.schema.ts';
 import * as courseProgressService from '../../services/courses/course-progress.service.ts';
 import {
   assertSupervisorCompletedCourse,
@@ -54,14 +55,25 @@ export const completeCurrentChapter = catchAsync(
       });
     }
 
+    const parsed = completeChapterInputSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw parsed.error;
+
     const progress = await courseProgressService.completeCurrentChapter(
       courseId.data,
       chapterId.data,
       req.employee.id,
+      parsed.data.answers,
     );
     res
       .status(200)
-      .json(ApiResponse.success('Chapter completed successfully', progress));
+      .json(
+        ApiResponse.success(
+          progress.completedChapterId
+            ? 'Chapter completed successfully'
+            : 'Quiz not passed',
+          progress,
+        ),
+      );
   },
 );
 

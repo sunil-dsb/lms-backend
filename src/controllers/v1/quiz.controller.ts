@@ -6,9 +6,12 @@ import {
   createQuizInputSchema,
   updateQuizInputSchema,
   checkAnswerInputSchema,
-  checkBatchAnswersInputSchema,
 } from '../../db/schema/quiz.schema.ts';
 import * as quizzesService from '../../services/quiz/quiz.service.ts';
+import {
+  canSeeQuizAnswers,
+  questionsWithoutAnswers,
+} from '../../services/quiz/quiz-marking.ts';
 import * as quizAiService from '../../services/quiz/quiz-ai.service.ts';
 import {
   generateQuizInputSchema,
@@ -57,32 +60,23 @@ export const getQuiz = catchAsync(
     }
 
     const quiz = await quizzesService.getQuiz(quizId);
-    const role = req.employee?.role ?? req.user?.role;
-    const canSeeAnswers = role === 'super_admin' || role === 'manager';
+    if (canSeeQuizAnswers(req)) {
+      res.status(200).json(ApiResponse.success('Quiz fetched', { quiz }));
+      return;
+    }
 
-    const sanitizedQuiz = canSeeAnswers
-      ? quiz
-      : {
+    res.status(200).json(
+      ApiResponse.success('Quiz fetched', {
+        quiz: {
           ...quiz,
-          questions: Array.isArray(quiz.questions)
-            ? quiz.questions.map((q: Record<string, unknown>) => {
-                const { correctOption: _co, isCorrect: _ic, ...rest } = q;
-                if (Array.isArray(rest.options)) {
-                  rest.options = rest.options.map(
-                    (opt: Record<string, unknown>) => {
-                      const { isCorrect: _optIc, ...optRest } = opt;
-                      return optRest;
-                    },
-                  );
-                }
-                return rest;
-              })
-            : quiz.questions,
-        };
-
-    res
-      .status(200)
-      .json(ApiResponse.success('Quiz fetched', { quiz: sanitizedQuiz }));
+          questions: questionsWithoutAnswers(quiz.questions),
+          answersHidden: true,
+          practiceLocked: req.employee
+            ? await quizzesService.isPracticeLocked(quiz, req.employee.id)
+            : false,
+        },
+      }),
+    );
   },
 );
 
@@ -183,36 +177,15 @@ export const checkAnswer = catchAsync(
       throw parsed.error;
     }
 
-    const result = await quizzesService.checkQuizAnswer(quizId, parsed.data);
-
-    res
-      .status(200)
-      .json(ApiResponse.success('Answer checked successfully', result));
-  },
-);
-
-// POST /api/v1/quizzes/:id/check-answers (Batch check all quiz questions in 1 call)
-export const checkBatchAnswers = catchAsync(
-  async (req: Request, res: Response): Promise<void> => {
-    const { id } = req.params;
-    const quizId = Array.isArray(id) ? id[0] : id;
-    if (!quizId) {
-      throw new ApiError('Quiz ID is required', 400);
-    }
-
-    const parsed = checkBatchAnswersInputSchema.safeParse(req.body);
-    if (!parsed.success) {
-      throw parsed.error;
-    }
-
-    const result = await quizzesService.checkQuizBatchAnswers(
+    const result = await quizzesService.checkQuizAnswer(
       quizId,
       parsed.data,
+      canSeeQuizAnswers(req) ? null : (req.employee?.id ?? null),
     );
 
     res
       .status(200)
-      .json(ApiResponse.success('Answers checked successfully', result));
+      .json(ApiResponse.success('Answer checked successfully', result));
   },
 );
 

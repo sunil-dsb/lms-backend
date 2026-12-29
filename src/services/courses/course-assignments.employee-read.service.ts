@@ -8,6 +8,7 @@ import {
   type TrainingCourseStatus,
 } from '../../db/index.ts';
 
+import { questionsWithoutAnswers } from '../quiz/quiz-marking.ts';
 import { type CourseWithChapters } from './courses.service.ts';
 
 function blockKinds(blocks: unknown[]): Set<string> {
@@ -23,16 +24,11 @@ function blockKinds(blocks: unknown[]): Set<string> {
   );
 }
 
-function employeeQuiz(quizValue: Quiz | null | undefined) {
+function employeeQuiz(quizValue: Quiz | null | undefined, finished: boolean) {
   if (!quizValue) return null;
-  const questions = Array.isArray(quizValue.questions)
-    ? quizValue.questions.map((question) => {
-        if (!question || typeof question !== 'object') return question;
-        const { correctChoiceId: _answerKey, ...safeQuestion } =
-          question as Record<string, unknown>;
-        return safeQuestion;
-      })
-    : [];
+  const questions = questionsWithoutAnswers(quizValue.questions, {
+    keepStepOrder: finished,
+  });
 
   return {
     id: quizValue.id,
@@ -73,12 +69,17 @@ export function hasValidAuthoredQuestion(questions: unknown): boolean {
   });
 }
 
+/** `finished`: this person has completed the chapter and is reviewing it. */
 export function chapterDisplayData(
   chapter: CourseWithChapters['chapters'][number],
+  finished: boolean,
 ) {
   const blocks = Array.isArray(chapter.blocks) ? chapter.blocks : [];
   const kinds = blockKinds(blocks);
-  const safeQuiz = employeeQuiz(chapter.quiz as Quiz | null | undefined);
+  const safeQuiz = employeeQuiz(
+    chapter.quiz as Quiz | null | undefined,
+    finished,
+  );
   const linkedProcedureBlock = blocks.some(
     (block) =>
       block &&

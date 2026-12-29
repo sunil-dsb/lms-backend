@@ -1,6 +1,10 @@
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import ApiResponse from '../../shared/utils/ApiResponse.ts';
+import {
+  canSeeQuizAnswers,
+  chaptersWithoutAnswers,
+} from '../../services/quiz/quiz-marking.ts';
 import ApiError from '../../shared/utils/ApiError.ts';
 import catchAsync from '../../shared/utils/catchAsync.ts';
 import { getPaginationParams } from '../../shared/utils/pagination.ts';
@@ -194,7 +198,9 @@ export const getCourse = catchAsync(
     }
     res.status(200).json(
       ApiResponse.success('Training course retrieved successfully', {
-        course,
+        course: canSeeQuizAnswers(req)
+          ? course
+          : { ...course, chapters: chaptersWithoutAnswers(course.chapters) },
       }),
     );
   },
@@ -217,7 +223,12 @@ export const getCourseVersions = catchAsync(
     });
     res.status(200).json(
       ApiResponse.success('Course versions retrieved successfully', {
-        versions,
+        versions: canSeeQuizAnswers(req)
+          ? versions
+          : versions.map((version) => ({
+              ...version,
+              chapters: chaptersWithoutAnswers(version.chapters),
+            })),
       }),
     );
   },

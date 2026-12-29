@@ -7,10 +7,13 @@ import {
   employees,
   procedureReviews,
   procedures,
+  quiz,
   trainingChapters,
   trainingCourseAssignments,
   trainingCourses,
 } from '../../db/index.ts';
+import type { CheckAnswerInput } from '../../db/schema/quiz.schema.ts';
+import { markQuiz, storedQuestions } from '../quiz/quiz-marking.ts';
 import { evaluateSupervisorPortalAccess } from './supervisor-portal.service.ts';
 
 export async function getCourseProgress(courseId: string, employeeId: string) {
@@ -53,11 +56,15 @@ export async function getCourseProgress(courseId: string, employeeId: string) {
   return assignment;
 }
 
-/** Records quiz completion for the current chapter and advances one chapter. */
+/**
+ * Finishes the current chapter and moves on to the next one. If the chapter has
+ * a quiz, its answers are marked here and progress only moves on a pass.
+ */
 export async function completeCurrentChapter(
   courseId: string,
   chapterId: string,
   employeeId: string,
+  answers?: CheckAnswerInput[],
 ) {
   const result = await db.transaction(async (tx) => {
     const [assignment] = await tx
@@ -122,9 +129,11 @@ export async function completeCurrentChapter(
     const [currentChapter] = await tx
       .select({
         number: trainingChapters.number,
-        quizId: trainingChapters.quizId,
+        minCorrectAnswers: trainingChapters.minCorrectAnswers,
+        questions: quiz.questions,
       })
       .from(trainingChapters)
+      .leftJoin(quiz, eq(trainingChapters.quizId, quiz.id))
       .where(
         and(
           eq(trainingChapters.id, chapterId),
@@ -137,7 +146,30 @@ export async function completeCurrentChapter(
         code: 'CHAPTER_NOT_FOUND',
       });
     }
-    // Chapter completion advances progress whether quiz was required or not
+
+    const questions = storedQuestions(currentChapter.questions);
+    if (questions.length > 0 && !answers) {
+      throw new ApiError(
+        'Answer the quiz to finish this chapter',
+        422,
+        true,
+        '',
+        { code: 'QUIZ_ANSWERS_REQUIRED' },
+      );
+    }
+    const quizResult =
+      questions.length > 0
+        ? markQuiz(questions, answers ?? [], currentChapter.minCorrectAnswers)
+        : null;
+    if (quizResult && !quizResult.passed) {
+      return {
+        courseId,
+        completedChapterId: null,
+        currentChapterId: chapterId,
+        courseCompletedAt: null,
+        quiz: quizResult,
+      };
+    }
 
     const [nextChapter] = await tx
       .select({ id: trainingChapters.id })
@@ -183,6 +215,7 @@ export async function completeCurrentChapter(
       completedChapterId: chapterId,
       currentChapterId: nextChapter?.id ?? null,
       courseCompletedAt: nextChapter ? null : completedAt,
+      quiz: quizResult,
     };
   });
 

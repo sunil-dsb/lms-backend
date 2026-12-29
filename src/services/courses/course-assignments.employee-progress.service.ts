@@ -409,7 +409,15 @@ export async function getEmployeeTrainingCourse(
     });
   }
 
-  let chapters = course.chapters.map(chapterDisplayData);
+  const activeIndex = course.chapters.findIndex(
+    (chapter) => chapter.id === assignment.currentChapterId,
+  );
+  let chapters = course.chapters.map((chapter, index) =>
+    chapterDisplayData(
+      chapter,
+      Boolean(assignment.courseCompletedAt) || index < activeIndex,
+    ),
+  );
   const reviewedRevision = assignment.reviewedRevision ?? 1;
   const hasUnreviewedChanges =
     Boolean(assignment.courseCompletedAt) &&

@@ -1,19 +1,26 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import crypto from 'node:crypto';
-import { desc, eq, count, ilike, or, and, ne } from 'drizzle-orm';
+import { desc, eq, count, gte, ilike, isNull, or, and, ne } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import {
   formatPaginatedResult,
   type PaginatedResult,
 } from '../../shared/utils/pagination.ts';
 import { db } from '../../db/client.ts';
-import { quiz, procedures, type AuditChanges } from '../../db/index.ts';
+import {
+  quiz,
+  procedures,
+  trainingChapters,
+  trainingCourseAssignments,
+  trainingCourses,
+  type AuditChanges,
+} from '../../db/index.ts';
 import {
   type CreateQuizInput,
   createQuizInputSchema,
   type UpdateQuizInput,
   updateQuizInputSchema,
   type CheckAnswerInput,
-  type CheckBatchAnswersInput,
   type Quiz,
   type QuizWithProcedure,
   type QuizProcedureSummary,
@@ -25,6 +32,12 @@ import {
   summarizeQuestions,
   type AuditActor,
 } from '../audit/audit.service.ts';
+
+import {
+  correctStepOrder,
+  isAnswerCorrect,
+  storedQuestions,
+} from './quiz-marking.ts';
 
 async function getProcedureForQuiz(
   quizId: string,
@@ -322,213 +335,109 @@ export async function deleteQuiz(id: string, actor: AuditActor): Promise<void> {
 export async function checkQuizAnswer(
   quizOrProcedureId: string,
   input: CheckAnswerInput,
+  /** The person practising; null for people who can see the answers anyway. */
+  employeeId: string | null,
 ): Promise<{
   questionId: string;
   isCorrect: boolean;
   type: 'sequence' | 'multiple_choice';
   totalSteps?: number;
 }> {
-  // First look for quiz by ID
-  let targetQuiz: Quiz | undefined;
-
-  const [foundById] = await db
-    .select()
+  // The id may be the quiz's own or that of the procedure it belongs to.
+  const [found] = await db
+    .select({ id: quiz.id, questions: quiz.questions })
     .from(quiz)
-    .where(eq(quiz.id, quizOrProcedureId))
+    .leftJoin(procedures, eq(procedures.quizId, quiz.id))
+    .where(
+      or(eq(quiz.id, quizOrProcedureId), eq(procedures.id, quizOrProcedureId)),
+    )
     .limit(1);
 
-  if (foundById) {
-    targetQuiz = foundById;
-  } else {
-    // If not found by quiz ID, check if it's a procedure ID that has a quizId
-    const [proc] = await db
-      .select({ quizId: procedures.quizId })
-      .from(procedures)
-      .where(eq(procedures.id, quizOrProcedureId))
-      .limit(1);
-
-    if (proc?.quizId) {
-      const [linkedQuiz] = await db
-        .select()
-        .from(quiz)
-        .where(eq(quiz.id, proc.quizId))
-        .limit(1);
-      targetQuiz = linkedQuiz;
-    }
-  }
-
-  if (!targetQuiz) {
+  if (!found) {
     throw Object.assign(new ApiError('Quiz not found', 404), {
       errorCode: 'QUIZ_NOT_FOUND',
     });
   }
 
-  const rawQuestions = Array.isArray(targetQuiz.questions)
-    ? (targetQuiz.questions as Array<Record<string, unknown>>)
-    : [];
+  const questions = storedQuestions(found.questions);
+  const question = questions.find((q) => String(q.id) === input.questionId);
 
-  const foundQuestion = rawQuestions.find(
-    (q) => String(q.id) === String(input.questionId),
-  );
-
-  if (!foundQuestion) {
+  if (!question) {
     throw Object.assign(new ApiError('Question not found in quiz', 404), {
       errorCode: 'QUESTION_NOT_FOUND',
     });
   }
 
-  const qType = foundQuestion.type || 'multiple_choice';
-
-  if (qType === 'sequence') {
-    const sequenceItems = Array.isArray(foundQuestion.sequenceItems)
-      ? foundQuestion.sequenceItems
-      : [];
-    const correctOrder = sequenceItems.map((item: Record<string, unknown>) =>
-      String(item.id),
+  if (employeeId && (await isPracticeLocked(found, employeeId))) {
+    throw new ApiError(
+      'Pass this quiz in your course before practising it',
+      403,
+      true,
+      '',
+      { code: 'QUIZ_PRACTICE_LOCKED' },
     );
-    const submittedOrder = Array.isArray(input.sequenceOrder)
-      ? input.sequenceOrder.map(String)
-      : [];
-
-    const isCorrect =
-      submittedOrder.length === correctOrder.length &&
-      submittedOrder.length > 0 &&
-      submittedOrder.every((id, idx) => id === correctOrder[idx]);
-
-    return {
-      questionId: input.questionId,
-      isCorrect,
-      type: 'sequence',
-      totalSteps: correctOrder.length,
-    };
   }
 
-  // Multiple choice
-  const isCorrect = Boolean(
-    input.choiceId &&
-    foundQuestion.correctChoiceId &&
-    String(input.choiceId) === String(foundQuestion.correctChoiceId),
-  );
-
-  return {
-    questionId: input.questionId,
-    isCorrect,
-    type: 'multiple_choice',
-  };
-}
-
-export async function checkQuizBatchAnswers(
-  quizOrProcedureId: string,
-  input: CheckBatchAnswersInput,
-): Promise<{
-  score: number;
-  total: number;
-  results: Array<{
-    questionId: string;
-    isCorrect: boolean;
-    type: 'sequence' | 'multiple_choice';
-  }>;
-}> {
-  let targetQuiz: Quiz | undefined;
-
-  const [foundById] = await db
-    .select()
-    .from(quiz)
-    .where(eq(quiz.id, quizOrProcedureId))
-    .limit(1);
-
-  if (foundById) {
-    targetQuiz = foundById;
-  } else {
-    const [proc] = await db
-      .select({ quizId: procedures.quizId })
-      .from(procedures)
-      .where(eq(procedures.id, quizOrProcedureId))
-      .limit(1);
-
-    if (proc?.quizId) {
-      const [linkedQuiz] = await db
-        .select()
-        .from(quiz)
-        .where(eq(quiz.id, proc.quizId))
-        .limit(1);
-      targetQuiz = linkedQuiz;
-    }
-  }
-
-  if (!targetQuiz) {
-    throw Object.assign(new ApiError('Quiz not found', 404), {
-      errorCode: 'QUIZ_NOT_FOUND',
-    });
-  }
-
-  const rawQuestions = Array.isArray(targetQuiz.questions)
-    ? (targetQuiz.questions as Array<Record<string, unknown>>)
-    : [];
-
-  const results: Array<{
-    questionId: string;
-    isCorrect: boolean;
-    type: 'sequence' | 'multiple_choice';
-  }> = [];
-
-  for (const item of input.answers) {
-    const foundQuestion = rawQuestions.find(
-      (q) => String(q.id) === String(item.questionId),
-    );
-
-    if (!foundQuestion) {
-      results.push({
-        questionId: item.questionId,
-        isCorrect: false,
-        type: 'multiple_choice',
-      });
-      continue;
-    }
-
-    const qType = foundQuestion.type || 'multiple_choice';
-
-    if (qType === 'sequence') {
-      const sequenceItems = Array.isArray(foundQuestion.sequenceItems)
-        ? foundQuestion.sequenceItems
-        : [];
-      const correctOrder = sequenceItems.map((s: Record<string, unknown>) =>
-        String(s.id),
-      );
-      const submittedOrder = Array.isArray(item.sequenceOrder)
-        ? item.sequenceOrder.map(String)
-        : [];
-
-      const isCorrect =
-        submittedOrder.length === correctOrder.length &&
-        submittedOrder.length > 0 &&
-        submittedOrder.every((id, idx) => id === correctOrder[idx]);
-
-      results.push({
-        questionId: item.questionId,
+  const isCorrect = isAnswerCorrect(question, input);
+  return question.type === 'sequence'
+    ? {
+        questionId: input.questionId,
         isCorrect,
         type: 'sequence',
-      });
-    } else {
-      const isCorrect = Boolean(
-        item.choiceId &&
-        foundQuestion.correctChoiceId &&
-        String(item.choiceId) === String(foundQuestion.correctChoiceId),
-      );
+        totalSteps: correctStepOrder(question).length,
+      }
+    : { questionId: input.questionId, isCorrect, type: 'multiple_choice' };
+}
 
-      results.push({
-        questionId: item.questionId,
-        isCorrect,
-        type: 'multiple_choice',
-      });
-    }
-  }
+/**
+ * Practice tells people whether each answer is right, so it stays off while the
+ * same questions are still ahead of them in a course. Course quizzes are copies
+ * of the procedure's quiz that keep the question ids, so questions are compared
+ * rather than quizzes.
+ */
+export async function isPracticeLocked(
+  target: { id: string; questions: unknown },
+  employeeId: string,
+): Promise<boolean> {
+  const currentChapter = alias(trainingChapters, 'current_chapter');
+  const pending = await db
+    .select({ id: quiz.id, questions: quiz.questions })
+    .from(trainingCourseAssignments)
+    .innerJoin(
+      trainingCourses,
+      and(
+        eq(trainingCourses.id, trainingCourseAssignments.courseId),
+        eq(trainingCourses.status, 'published'),
+      ),
+    )
+    .innerJoin(
+      trainingChapters,
+      eq(trainingChapters.courseId, trainingCourseAssignments.courseId),
+    )
+    .innerJoin(quiz, eq(quiz.id, trainingChapters.quizId))
+    .leftJoin(
+      currentChapter,
+      eq(currentChapter.id, trainingCourseAssignments.currentChapterId),
+    )
+    .where(
+      and(
+        eq(trainingCourseAssignments.employeeId, employeeId),
+        isNull(trainingCourseAssignments.courseCompletedAt),
+        or(
+          isNull(currentChapter.id),
+          gte(trainingChapters.number, currentChapter.number),
+        ),
+      ),
+    );
 
-  const score = results.filter((r) => r.isCorrect).length;
-
-  return {
-    score,
-    total: results.length,
-    results,
-  };
+  const questionIds = new Set(
+    storedQuestions(target.questions).map((question) => String(question.id)),
+  );
+  return pending.some(
+    (row) =>
+      row.id === target.id ||
+      storedQuestions(row.questions).some((question) =>
+        questionIds.has(String(question.id)),
+      ),
+  );
 }

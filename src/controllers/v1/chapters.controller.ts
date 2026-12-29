@@ -3,6 +3,10 @@ import ApiResponse from '../../shared/utils/ApiResponse.ts';
 import ApiError from '../../shared/utils/ApiError.ts';
 import catchAsync from '../../shared/utils/catchAsync.ts';
 import { reorderChaptersInputSchema } from '../../db/index.ts';
+import {
+  canSeeQuizAnswers,
+  chaptersWithoutAnswers,
+} from '../../services/quiz/quiz-marking.ts';
 import * as chaptersService from '../../services/courses/chapters.service.ts';
 import { z } from 'zod';
 
@@ -34,7 +38,9 @@ export const listChapters = catchAsync(
 
     res.status(200).json(
       ApiResponse.success('Course chapters retrieved successfully', {
-        chapters,
+        chapters: canSeeQuizAnswers(req)
+          ? chapters
+          : chaptersWithoutAnswers(chapters),
       }),
     );
   },
@@ -64,7 +70,9 @@ export const getChapter = catchAsync(
 
     res.status(200).json(
       ApiResponse.success('Course chapter retrieved successfully', {
-        chapter,
+        chapter: canSeeQuizAnswers(req)
+          ? chapter
+          : chaptersWithoutAnswers([chapter])[0],
       }),
     );
   },
