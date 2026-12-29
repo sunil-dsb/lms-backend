@@ -10,6 +10,7 @@ import {
   assignCourseInputSchema,
   unassignCourseInputSchema,
   updateDueDateInputSchema,
+  assignmentRuleScopes,
   type TrainingCourseStatus,
 } from '../../db/index.ts';
 import * as coursesService from '../../services/courses/courses.service.ts';
@@ -412,7 +413,12 @@ export const assignCourse = catchAsync(
 
     const result = await courseAssignmentsService.assignCourse(
       idValidation.data,
-      { ...parsed.data, allowedEmployeeIds },
+      {
+        ...parsed.data,
+        allowedEmployeeIds,
+        // A supervisor's automatic assignment covers only their own team.
+        ...(allowedEmployeeIds && { supervisorId: requireEmployeeId(req) }),
+      },
       { userId: req.userId, name: req.user?.name },
     );
 
@@ -421,6 +427,42 @@ export const assignCourse = catchAsync(
       .json(
         ApiResponse.success('Training course assigned successfully', result),
       );
+  },
+);
+
+const ownSupervisorId = (req: Request): string | null =>
+  req.employee?.role === 'supervisor' ? req.employee.id : null;
+
+// GET /api/v1/courses/:id/future-assignment
+export const getFutureAssignments = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const courseId = uuidParamSchema.parse(req.params.id);
+    const settings = await courseAssignmentsService.getFutureAssignments(
+      courseId,
+      ownSupervisorId(req),
+    );
+    res.status(200).json(
+      ApiResponse.success('Automatic assignment retrieved successfully', {
+        settings,
+      }),
+    );
+  },
+);
+
+// DELETE /api/v1/courses/:id/future-assignment/:scope
+export const stopFutureAssignment = catchAsync(
+  async (req: Request, res: Response): Promise<void> => {
+    const courseId = uuidParamSchema.parse(req.params.id);
+    const scope = z.enum(assignmentRuleScopes).parse(req.params.scope);
+    await courseAssignmentsService.stopFutureAssignment(
+      courseId,
+      scope,
+      ownSupervisorId(req),
+      { userId: req.userId, name: req.user?.name },
+    );
+    res
+      .status(200)
+      .json(ApiResponse.success('Automatic assignment turned off', null));
   },
 );
 

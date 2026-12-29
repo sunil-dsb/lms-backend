@@ -1,10 +1,9 @@
 import ApiError from '../../shared/utils/ApiError.ts';
-import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
   trainingChapters,
-  trainingCourseAssignmentRules,
   trainingCourseAssignments,
   trainingCourses,
   quiz,
@@ -14,7 +13,7 @@ import { logger } from '../../config/logger.ts';
 import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
 import * as notificationsService from '../notifications/notifications.service.ts';
 import { hasValidAuthoredQuestion } from './course-assignments.employee-read.service.ts';
-import { applyRuleToExistingEmployees } from './course-assignments.rules.service.ts';
+import { saveFutureAssignment } from './course-assignments.future.service.ts';
 
 export async function assignCourse(
   courseId: string,
@@ -26,7 +25,13 @@ export async function assignCourse(
     dueDate: string;
     dueDays?: number | undefined;
     isRequired?: boolean | undefined;
+    /**
+     * 'add' leaves people who already have the course alone. 'replace' also
+     * gives them the new due date and required setting. Neither one removes
+     * anybody or resets progress; that is what unassign is for.
+     */
     mode?: 'add' | 'replace' | undefined;
+    /** Turns automatic assignment on. False leaves the saved setting as is. */
     alsoAssignFutureHires?: boolean | undefined;
     futureScope?: 'everyone' | 'supervisors_only' | 'role_station' | undefined;
     supervisorId?: string | undefined;
@@ -41,9 +46,6 @@ export async function assignCourse(
         id: trainingCourses.id,
         titleEn: trainingCourses.titleEn,
         contentRevision: trainingCourses.contentRevision,
-        stationIds: trainingCourses.stationIds,
-        locationIds: trainingCourses.locationIds,
-        jobIds: trainingCourses.jobIds,
       })
       .from(trainingCourses)
       .where(eq(trainingCourses.id, courseId))
@@ -156,6 +158,7 @@ export async function assignCourse(
       const allActiveEmployees = await tx
         .select({
           id: employees.id,
+          role: employees.role,
           locationId: employees.locationId,
           jobIds: employees.jobIds,
           stationIds: employees.stationIds,
@@ -165,6 +168,12 @@ export async function assignCourse(
 
       const matched = allActiveEmployees.filter((emp) => {
         if (allowedEmployeeIds && !allowedEmployeeIds.has(emp.id)) return false;
+        if (
+          input.futureScope === 'supervisors_only' &&
+          emp.role !== 'supervisor'
+        ) {
+          return false;
+        }
 
         const matchesLoc =
           !input.locationIds?.length ||
@@ -216,30 +225,6 @@ export async function assignCourse(
 
     let newlyAssignedIds: string[] = [];
     if (input.mode === 'replace') {
-      // A supervisor's replace only touches their own team. Managers/admins
-      // keep the original whole-course replace behaviour.
-      if (!allowedEmployeeIds || allowedEmployeeIds.size > 0) {
-        const scopeCondition = allowedEmployeeIds
-          ? inArray(
-              trainingCourseAssignments.employeeId,
-              Array.from(allowedEmployeeIds),
-            )
-          : sql`true`;
-        await tx
-          .delete(trainingCourseAssignments)
-          .where(
-            and(
-              eq(trainingCourseAssignments.courseId, courseId),
-              scopeCondition,
-              targetEmployeeIds.length > 0
-                ? notInArray(
-                    trainingCourseAssignments.employeeId,
-                    targetEmployeeIds,
-                  )
-                : sql`true`,
-            ),
-          );
-      }
       const existingAssignmentRows =
         targetEmployeeIds.length > 0
           ? await tx
@@ -282,10 +267,10 @@ export async function assignCourse(
             ],
             set: {
               dueDate: assignmentDueDate,
-              assignedAt: today,
-              isRequired: input.isRequired ?? false,
-              currentChapterId: firstChapter?.id ?? null,
-              courseCompletedAt: null,
+              // Supervisors have no "required" option, so keep what it was.
+              ...(!allowedEmployeeIds && {
+                isRequired: input.isRequired ?? false,
+              }),
             },
           });
       }
@@ -315,36 +300,9 @@ export async function assignCourse(
       newlyAssignedIds = inserted.map((r) => r.employeeId);
     }
 
-    const courseUpdates: Record<string, unknown> = {
-      updatedAt: new Date(),
-    };
-    // Station/location/job rules are course-wide defaults. Supervisors may use
-    // them to find their team, but must not rewrite the manager's global rules.
-    if (input.stationIds !== undefined && !allowedEmployeeIds) {
-      const currentStations = existing.stationIds || [];
-      courseUpdates.stationIds =
-        input.mode === 'replace'
-          ? input.stationIds
-          : Array.from(new Set([...currentStations, ...input.stationIds]));
-    }
-    if (input.locationIds !== undefined && !allowedEmployeeIds) {
-      const currentLocations = existing.locationIds || [];
-      courseUpdates.locationIds =
-        input.mode === 'replace'
-          ? input.locationIds
-          : Array.from(new Set([...currentLocations, ...input.locationIds]));
-    }
-    if (input.jobIds !== undefined && !allowedEmployeeIds) {
-      const currentJobs = existing.jobIds || [];
-      courseUpdates.jobIds =
-        input.mode === 'replace'
-          ? input.jobIds
-          : Array.from(new Set([...currentJobs, ...input.jobIds]));
-    }
-
     await tx
       .update(trainingCourses)
-      .set(courseUpdates)
+      .set({ updatedAt: new Date() })
       .where(eq(trainingCourses.id, courseId));
 
     logger.info(
@@ -367,41 +325,32 @@ export async function assignCourse(
         dueDays: { from: null, to: dueDays },
         isRequired: { from: null, to: input.isRequired ?? false },
         mode: { from: null, to: input.mode ?? 'add' },
+        ...(input.alsoAssignFutureHires && {
+          alsoAssignFutureHires: {
+            from: null,
+            to: input.futureScope ?? 'everyone',
+          },
+        }),
       },
     });
 
     if (input.alsoAssignFutureHires) {
-      const locationId =
-        input.locationIds && input.locationIds.length === 1
-          ? input.locationIds[0]
-          : null;
-      const [newRule] = await tx
-        .insert(trainingCourseAssignmentRules)
-        .values({
-          courseId,
+      await saveFutureAssignment(
+        tx,
+        courseId,
+        {
           scope: input.futureScope ?? 'everyone',
-          locationId,
-          supervisorId: input.supervisorId ?? null,
+          locationIds: input.locationIds ?? [],
           jobIds: input.jobIds ?? [],
           stationIds: input.stationIds ?? [],
           isRequired: input.isRequired ?? false,
-          daysToComplete: input.dueDays ?? 7,
+          daysToComplete: dueDays,
+        },
+        {
+          supervisorId: input.supervisorId ?? null,
           createdBy: actor?.userId ?? null,
-        })
-        .returning({ id: trainingCourseAssignmentRules.id });
-
-      // Apply the new rule to existing matching employees immediately
-      if (newRule) {
-        // Run outside transaction to avoid deadlocks with assignCourse
-        setImmediate(() => {
-          applyRuleToExistingEmployees(newRule.id).catch((err) => {
-            logger.error(
-              { err, ruleId: newRule.id },
-              'Failed to apply future-hire rule to existing employees',
-            );
-          });
-        });
-      }
+        },
+      );
     }
 
     const currentAssignmentRows = await tx

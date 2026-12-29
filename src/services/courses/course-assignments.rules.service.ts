@@ -1,12 +1,11 @@
 import ApiError from '../../shared/utils/ApiError.ts';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   employees,
   employeeSuperiors,
   trainingChapters,
   trainingCourseAssignmentRules,
-  trainingCourseAssignments,
   procedures,
 } from '../../db/index.ts';
 
@@ -181,12 +180,11 @@ export async function applyFutureHireCourseRules(
       continue;
     }
     if (rule.scope === 'role_station') {
-      const jobMatch =
-        rule.jobIds.length === 0 || rule.jobIds.some((j) => empJobIds.has(j));
-      const stationMatch =
-        rule.stationIds.length === 0 ||
+      // Either one is enough, like the people assigned by hand ("A or B").
+      const matches =
+        rule.jobIds.some((j) => empJobIds.has(j)) ||
         rule.stationIds.some((s) => empStationIds.has(s));
-      if (!jobMatch || !stationMatch) continue;
+      if (!matches) continue;
     }
 
     const dueDate = new Date(
@@ -206,118 +204,4 @@ export async function applyFutureHireCourseRules(
       { userId: rule.createdBy ?? undefined },
     );
   }
-}
-
-/**
- * Apply a specific assignment rule to all currently existing employees
- * who match its criteria. Used when a new rule is created so existing
- * employees (already logged in) get the course immediately.
- */
-export async function applyRuleToExistingEmployees(
-  ruleId: string,
-): Promise<number> {
-  const [rule] = await db
-    .select()
-    .from(trainingCourseAssignmentRules)
-    .where(eq(trainingCourseAssignmentRules.id, ruleId))
-    .limit(1);
-
-  if (!rule) return 0;
-
-  // Find all active employees matching this rule
-  const conditions = [eq(employees.status, 'active')];
-
-  if (rule.locationId) {
-    conditions.push(eq(employees.locationId, rule.locationId));
-  }
-
-  if (rule.scope === 'supervisors_only') {
-    conditions.push(eq(employees.role, 'supervisor'));
-  }
-
-  const matchingEmployees = await db
-    .select({ id: employees.id })
-    .from(employees)
-    .where(and(...conditions));
-
-  if (matchingEmployees.length === 0) return 0;
-
-  const empIds = matchingEmployees.map((e) => e.id);
-
-  // Filter by jobIds if specified
-  let filteredEmpIds = empIds;
-  if (rule.jobIds && rule.jobIds.length > 0) {
-    const jobMatches = await db
-      .select({ id: employees.id })
-      .from(employees)
-      .where(
-        and(
-          inArray(employees.id, empIds),
-          sql`${employees.jobIds} && ${sql`ARRAY[${sql.join(
-            rule.jobIds.map((j) => sql`${j}::uuid`),
-            sql`, `,
-          )}]`}`,
-        ),
-      );
-    filteredEmpIds = jobMatches.map((e) => e.id);
-  }
-
-  // Filter by stationIds if specified
-  if (rule.stationIds && rule.stationIds.length > 0) {
-    const stationMatches = await db
-      .select({ id: employees.id })
-      .from(employees)
-      .where(
-        and(
-          inArray(employees.id, filteredEmpIds),
-          sql`${employees.stationIds} && ${sql`ARRAY[${sql.join(
-            rule.stationIds.map((s) => sql`${s}::uuid`),
-            sql`, `,
-          )}]`}`,
-        ),
-      );
-    filteredEmpIds = stationMatches.map((e) => e.id);
-  }
-
-  if (filteredEmpIds.length === 0) return 0;
-
-  // Check supervisor scope
-  if (rule.scope === 'supervisors_only') {
-    filteredEmpIds = filteredEmpIds.filter(() => true);
-  }
-
-  // Filter out employees already assigned to this course
-  const existingAssignments = await db
-    .select({ employeeId: trainingCourseAssignments.employeeId })
-    .from(trainingCourseAssignments)
-    .where(
-      and(
-        eq(trainingCourseAssignments.courseId, rule.courseId),
-        inArray(trainingCourseAssignments.employeeId, filteredEmpIds),
-      ),
-    );
-  const alreadyAssigned = new Set(existingAssignments.map((a) => a.employeeId));
-  const toAssign = filteredEmpIds.filter((id) => !alreadyAssigned.has(id));
-
-  if (toAssign.length === 0) return 0;
-
-  // Assign to all matching employees
-  const dueDate = new Date(Date.now() + (rule.daysToComplete || 7) * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-
-  for (const empId of toAssign) {
-    await assignCourse(
-      rule.courseId,
-      {
-        employeeIds: [empId],
-        dueDate,
-        isRequired: rule.isRequired,
-        mode: 'add',
-      },
-      { userId: rule.createdBy ?? undefined },
-    );
-  }
-
-  return toAssign.length;
 }

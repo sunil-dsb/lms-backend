@@ -16,6 +16,11 @@ export {
 } from './course-assignments.employee-progress.service.ts';
 export { assignCourse } from './course-assignments.assign.service.ts';
 export {
+  type FutureAssignment,
+  getFutureAssignments,
+  stopFutureAssignment,
+} from './course-assignments.future.service.ts';
+export {
   unassignCourse,
   updateAssignmentDueDates,
 } from './course-assignments.maintenance.service.ts';

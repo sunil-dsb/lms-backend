@@ -1,9 +1,10 @@
 import ApiError from '../../shared/utils/ApiError.ts';
-import { and, asc, desc, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import { db, type Tx } from '../../db/client.ts';
 import {
   employees,
   trainingChapters,
+  trainingCourseAssignmentRules,
   trainingCourseAssignments,
   trainingCourseRevisionHistory,
   trainingCourses,
@@ -139,7 +140,29 @@ export async function syncEmployeeCourses(
       .where(eq(trainingCourseAssignments.courseId, course.id))
       .orderBy(desc(trainingCourseAssignments.assignedAt))
       .limit(1);
-    const dueDays = durationSource
+    // Use the days and "required" chosen in the assign window. Courses from
+    // before those were saved fall back to the latest assignment.
+    const [setting] = await runner
+      .select({
+        isRequired: trainingCourseAssignmentRules.isRequired,
+        daysToComplete: trainingCourseAssignmentRules.daysToComplete,
+      })
+      .from(trainingCourseAssignmentRules)
+      .where(
+        and(
+          eq(trainingCourseAssignmentRules.courseId, course.id),
+          isNull(trainingCourseAssignmentRules.supervisorId),
+          eq(
+            trainingCourseAssignmentRules.scope,
+            course.stationIds?.length || course.jobIds?.length
+              ? 'role_station'
+              : 'everyone',
+          ),
+        ),
+      )
+      .orderBy(desc(trainingCourseAssignmentRules.createdAt))
+      .limit(1);
+    const latestDueDays = durationSource
       ? Math.max(
           1,
           Math.round(
@@ -153,6 +176,7 @@ export async function syncEmployeeCourses(
           ),
         )
       : 7;
+    const dueDays = setting?.daysToComplete ?? latestDueDays;
     const dueDate = new Date();
     dueDate.setUTCDate(dueDate.getUTCDate() + dueDays);
     const dueDateStr = dueDate.toISOString().slice(0, 10);
@@ -170,7 +194,7 @@ export async function syncEmployeeCourses(
         courseId: course.id,
         employeeId,
         dueDate: dueDateStr,
-        isRequired: true,
+        isRequired: setting?.isRequired ?? true,
         currentChapterId: firstChapter?.id ?? null,
         reviewedRevision: course.contentRevision ?? 1,
       })

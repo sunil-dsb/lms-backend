@@ -181,7 +181,7 @@ export async function unassignCourse(
 /**
  * Changes the due date on existing assignments without touching progress,
  * membership or the course's assignees — the safe counterpart to re-running
- * assign (mode 'add' skips existing rows, mode 'replace' is destructive).
+ * assign (mode 'add' skips existing rows, mode 'replace' also changes "required").
  * One audit row per employee whose date actually moved, named
  * `Employee · Course` like the override entries.
  */

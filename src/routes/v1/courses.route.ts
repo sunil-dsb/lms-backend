@@ -9,6 +9,8 @@ import {
   unarchiveCourse,
   deleteCourse,
   assignCourse,
+  getFutureAssignments,
+  stopFutureAssignment,
   checkAssignmentReadiness,
   unassignCourse,
   getMyCourseProgress,
@@ -135,6 +137,22 @@ coursesRoute.post(
   requireRoles(['super_admin', 'manager', 'supervisor']),
   requireSupervisorPortalUnlocked,
   assignCourse,
+);
+
+coursesRoute.get(
+  '/:id/future-assignment',
+  requireAuth,
+  requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
+  getFutureAssignments,
+);
+
+coursesRoute.delete(
+  '/:id/future-assignment/:scope',
+  requireAuth,
+  requireRoles(['super_admin', 'manager', 'supervisor']),
+  requireSupervisorPortalUnlocked,
+  stopFutureAssignment,
 );
 
 coursesRoute.post(
