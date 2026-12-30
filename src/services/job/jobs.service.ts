@@ -16,12 +16,14 @@ import {
 export interface PublicJob {
   id: string;
   name: string;
+  stationIds: string[];
 }
 
 export function publicJob(r: Readonly<typeof jobs.$inferSelect>): PublicJob {
   return {
     id: r.id,
     name: r.name,
+    stationIds: r.stationIds ?? [],
   };
 }
 
@@ -67,54 +69,53 @@ export async function listJobs(
 }
 
 // ---------------------------------------------------------------------------
-// listJobsWithStations
+// UNUSED / DEAD CODE (commented out)
+// listJobsWithStations was never wired to a route. GET /api/v1/jobs already
+// returns `stationIds` on each job, and GET /api/v1/stations returns station
+// names, so no extra joined endpoint is needed.
 // ---------------------------------------------------------------------------
-// Used by the employee creation form:
-// Each job carries its linked stations so the frontend can populate the
-// station picker client-side once the user picks a job — no second call.
-// ---------------------------------------------------------------------------
-export interface PublicJobWithStations extends PublicJob {
-  stations: Array<{ id: string; name: string }>;
-}
-
-export async function listJobsWithStations(): Promise<PublicJobWithStations[]> {
-  // 1. Fetch jobs
-  const jobRows = await db.select().from(jobs);
-  if (jobRows.length === 0) return [];
-
-  // 2. Fetch all unique stations referenced by jobs
-  const allStationIds = new Set<string>();
-  for (const j of jobRows) {
-    for (const sId of j.stationIds || []) {
-      allStationIds.add(sId);
-    }
-  }
-
-  const stationsMap = new Map<string, { id: string; name: string }>();
-  if (allStationIds.size > 0) {
-    const sRows = await db
-      .select({ id: stations.id, name: stations.name })
-      .from(stations)
-      .where(inArray(stations.id, Array.from(allStationIds)));
-    for (const s of sRows) {
-      stationsMap.set(s.id, s);
-    }
-  }
-
-  return jobRows.map((j) => {
-    const jobStations = (j.stationIds || [])
-      .map((id) => stationsMap.get(id))
-      .filter((s): s is { id: string; name: string } => s !== undefined);
-
-    return {
-      id: j.id,
-      name: j.name,
-      createdAt: j.createdAt.toISOString(),
-      stationIds: j.stationIds || [],
-      stations: jobStations,
-    };
-  });
-}
+// export interface PublicJobWithStations extends PublicJob {
+//   stations: Array<{ id: string; name: string }>;
+// }
+//
+// export async function listJobsWithStations(): Promise<PublicJobWithStations[]> {
+//   // 1. Fetch jobs
+//   const jobRows = await db.select().from(jobs);
+//   if (jobRows.length === 0) return [];
+//
+//   // 2. Fetch all unique stations referenced by jobs
+//   const allStationIds = new Set<string>();
+//   for (const j of jobRows) {
+//     for (const sId of j.stationIds || []) {
+//       allStationIds.add(sId);
+//     }
+//   }
+//
+//   const stationsMap = new Map<string, { id: string; name: string }>();
+//   if (allStationIds.size > 0) {
+//     const sRows = await db
+//       .select({ id: stations.id, name: stations.name })
+//       .from(stations)
+//       .where(inArray(stations.id, Array.from(allStationIds)));
+//     for (const s of sRows) {
+//       stationsMap.set(s.id, s);
+//     }
+//   }
+//
+//   return jobRows.map((j) => {
+//     const jobStations = (j.stationIds || [])
+//       .map((id) => stationsMap.get(id))
+//       .filter((s): s is { id: string; name: string } => s !== undefined);
+//
+//     return {
+//       id: j.id,
+//       name: j.name,
+//       createdAt: j.createdAt.toISOString(),
+//       stationIds: j.stationIds || [],
+//       stations: jobStations,
+//     };
+//   });
+// }
 
 // ---------------------------------------------------------------------------
 // getJobStations

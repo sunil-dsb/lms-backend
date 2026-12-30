@@ -77,6 +77,9 @@ export const procedures = pgTable(
     bySubcategory: index('procedures_subcategory_idx').on(t.subcategoryId),
     byQuiz: index('procedures_quiz_idx').on(t.quizId),
     byStatus: index('procedures_status_idx').on(t.status),
+    byRootProcedure: index('procedures_root_procedure_idx').on(
+      t.rootProcedureId,
+    ),
     // Admin lists are ordered newest-updated first.
     byUpdatedAt: index('procedures_updated_at_idx').on(t.updatedAt),
     byPromo: index('procedures_promo_idx').on(t.isPromo, t.promoExpiresAt),

@@ -11,7 +11,7 @@ import {
 import { logger } from '../../config/logger.ts';
 
 import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import { evaluateSupervisorPortalAccess } from './supervisor-portal.service.ts';
 
 export async function unassignCourse(
@@ -43,7 +43,6 @@ export async function unassignCourse(
       .select({
         id: trainingCourses.id,
         titleEn: trainingCourses.titleEn,
-        assignUsers: trainingCourses.assignUsers,
         stationIds: trainingCourses.stationIds,
       })
       .from(trainingCourses)
@@ -56,11 +55,17 @@ export async function unassignCourse(
       });
     }
 
+    const beforeRows = await tx
+      .select({ employeeId: trainingCourseAssignments.employeeId })
+      .from(trainingCourseAssignments)
+      .where(eq(trainingCourseAssignments.courseId, courseId));
+    const beforeCount = beforeRows.length;
+
     if (employeeIds.length === 0) {
       return {
         courseId,
         unassignedCount: 0,
-        remainingCount: (existing.assignUsers || []).length,
+        remainingCount: beforeCount,
       };
     }
 
@@ -74,15 +79,16 @@ export async function unassignCourse(
         ),
       );
 
-    // 2. Remove employeeIds from trainingCourses.assignUsers
-    const currentUsers = existing.assignUsers || [];
-    const unassignSet = new Set(employeeIds);
-    const nextUsers = currentUsers.filter((id) => !unassignSet.has(id));
+    // 2. Re-read remaining assignees from the source-of-truth table
+    const remainingRows = await tx
+      .select({ employeeId: trainingCourseAssignments.employeeId })
+      .from(trainingCourseAssignments)
+      .where(eq(trainingCourseAssignments.courseId, courseId));
+    const nextUsers = remainingRows.map((row) => row.employeeId);
 
     await tx
       .update(trainingCourses)
       .set({
-        assignUsers: nextUsers,
         ...(nextUsers.length === 0 && {
           stationIds: [],
           locationIds: [],
@@ -106,7 +112,7 @@ export async function unassignCourse(
       changes: {
         employees: { from: employeeIds, to: null },
         remainingCount: {
-          from: (existing.assignUsers || []).length,
+          from: beforeCount,
           to: nextUsers.length,
         },
       },

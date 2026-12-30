@@ -20,8 +20,9 @@ import {
   supervisorManagers,
 } from '../db/schema/employees.schema.ts';
 import { user } from '../db/schema/auth.schema.ts';
-import * as notificationsService from '../services/v1/notifications.service.ts';
-import { OverdueDigestCollector } from '../services/v1/overdue-digest.ts';
+import * as notificationsService from '../services/notifications/notifications.service.ts';
+import { autoArchiveExpiredPromos } from '../services/procedures/procedures.lifecycle.service.ts';
+import { OverdueDigestCollector } from '../services/notifications/overdue-digest.ts';
 import { logger } from '../config/logger.ts';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -505,8 +506,12 @@ export function startNotificationCron(): void {
     });
   });
 
-  // Every 10 minutes: announce scheduled promos whose start time has arrived.
+  // Every 10 minutes: auto-archive expired promo dishes, and announce
+  // scheduled promos whose start time has arrived.
   cron.schedule('*/10 * * * *', () => {
+    autoArchiveExpiredPromos().catch((err) => {
+      logger.error({ err }, 'Expired promo auto-archive job failed');
+    });
     runPromoStartAnnouncements().catch((err) => {
       logger.error({ err }, 'Promo start announcement job failed');
     });

@@ -139,7 +139,12 @@ export async function getSessionService(req: Request) {
 
   // Load the linked user row.
   const [userRow] = await db
-    .select({ id: user.id, name: user.name, email: user.email })
+    .select({
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    })
     .from(user)
     .where(eq(user.id, userId))
     .limit(1);
@@ -157,8 +162,18 @@ export async function getSessionService(req: Request) {
     .where(eq(employees.userId, userId))
     .limit(1);
 
-  // Super admins have no employee row — return user-level info.
+  // Super admins have no employee row — return user-level info. Any other
+  // user without an employee row must not be promoted to super_admin.
   if (!employee) {
+    if (userRow.role !== SUPER_ADMIN_USER_ROLE) {
+      throw new ApiError(
+        'You do not have permission to perform this action.',
+        403,
+        true,
+        '',
+        { code: 'FORBIDDEN' },
+      );
+    }
     return {
       user: { id: userRow.id, name: userRow.name, email: userRow.email },
       role: 'super_admin',

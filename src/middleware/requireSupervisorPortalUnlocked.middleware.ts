@@ -1,5 +1,5 @@
 import type { Response, NextFunction } from 'express';
-import type { AuthedRequest } from '../../config/middleware.ts';
+import type { AuthedRequest } from './require-auth.ts';
 
 /**
  * Supervisors must finish their own assigned training before they can manage

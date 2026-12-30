@@ -1,12 +1,12 @@
 import express, { type Router } from 'express';
 import * as employeesController from '../../controllers/v1/employees.controller.ts';
-import { requireAuth } from '../../config/middleware.ts';
-import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
+import { requireAuth } from '../../middleware/require-auth.ts';
+import { requireRoles } from '../../middleware/requireRoles.middleware.ts';
 import {
   requireSupervisorPortalUnlocked,
   requireSupervisorPortalUnlockedUnlessSelf,
-} from '../../shared/middleware/requireSupervisorPortalUnlocked.middleware.ts';
-import { validate } from '../../shared/middleware/validate.ts';
+} from '../../middleware/requireSupervisorPortalUnlocked.middleware.ts';
+import { validate } from '../../middleware/validate.ts';
 import { updateMyProfileSchema } from '../../shared/validations/employees.schema.ts';
 
 const employeesRoute: Router = express.Router();

@@ -1,0 +1,1 @@
+ALTER TABLE "training_courses" DROP COLUMN "assign_users";

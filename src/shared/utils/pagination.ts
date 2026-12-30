@@ -8,9 +8,14 @@ export interface PaginatedResult<T> {
   };
 }
 
+export const MAX_PAGINATION_LIMIT = 200;
+
 export function getPaginationParams(query: Record<string, unknown>) {
   const page = Math.max(1, parseInt(query.page as string) || 1);
-  const limit = Math.max(1, parseInt(query.limit as string) || 10);
+  const limit = Math.min(
+    MAX_PAGINATION_LIMIT,
+    Math.max(1, parseInt(query.limit as string) || 10),
+  );
   const search =
     typeof query.search === 'string' ? query.search.trim() : undefined;
   return { page, limit, offset: (page - 1) * limit, search };

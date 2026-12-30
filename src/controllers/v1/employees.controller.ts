@@ -15,6 +15,7 @@ import {
   ilike,
   or,
   inArray,
+  lt,
   desc,
   ne,
   sql,
@@ -362,7 +363,7 @@ export const listEmployees = catchAsync(
               inArray(trainingCourseAssignments.employeeId, pageEmployeeIds),
               eq(trainingCourses.status, 'published'),
               isNull(trainingCourseAssignments.courseCompletedAt),
-              sql`${trainingCourseAssignments.dueDate} < ${todayDate}::date`,
+              lt(trainingCourseAssignments.dueDate, todayDate),
             ),
           )
       : [];

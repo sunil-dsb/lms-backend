@@ -4,7 +4,7 @@ import cors from 'cors';
 import { toNodeHandler } from 'better-auth/node';
 import { sql } from './db/client.ts';
 import { logger } from './config/logger.ts';
-import router from './routes.ts';
+import router from './routes/v1/index.ts';
 import { auth } from './config/auth.ts';
 import { requestId } from './middleware/request-id.ts';
 import { notFoundHandler } from './middleware/not-found.ts';
@@ -17,25 +17,26 @@ const app: Express = express();
 //  Request Logging
 // -------------------------
 app.use(requestId);
-function formatTimestamp(d: Date): string {
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  return (
-    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
-    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-  );
-}
-// comment
 app.use((req: Request, res: Response, next) => {
   const start = Date.now();
   res.on('finish', () => {
-    const ms = Date.now() - start;
+    const durationMs = Date.now() - start;
     const url = req.originalUrl ?? req.url;
-    const code = res.statusCode;
-    const level = code >= 500 ? 'ERROR' : code >= 400 ? 'WARN ' : 'INFO ';
-    const line =
-      `${formatTimestamp(new Date())} ${level} ` +
-      `${req.method} ${url} -> ${code} (${ms}ms)`;
-    console.log(line);
+    const statusCode = res.statusCode;
+    const payload = {
+      requestId: req.id,
+      method: req.method,
+      url,
+      statusCode,
+      durationMs,
+    };
+    if (statusCode >= 500) {
+      logger.error(payload, 'request completed');
+    } else if (statusCode >= 400) {
+      logger.warn(payload, 'request completed');
+    } else {
+      logger.info(payload, 'request completed');
+    }
   });
   next();
 });
@@ -55,10 +56,12 @@ app.use(
         /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
         /\.devtunnels\.ms$/.test(origin);
 
+      // Local and tunnel origins are for development only. Production must use
+      // the explicit allow-list so a local page cannot make credentialed calls.
       if (
         isAllowedExplicit ||
-        isLocalOrTunnel ||
-        config.env === 'development'
+        config.env === 'development' ||
+        (config.env !== 'production' && isLocalOrTunnel)
       ) {
         return callback(null, true);
       }

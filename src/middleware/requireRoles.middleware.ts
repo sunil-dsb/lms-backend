@@ -1,10 +1,10 @@
 import type { Response, NextFunction } from 'express';
 import { eq } from 'drizzle-orm';
-import { db } from '../../db/client.ts';
-import { employees } from '../../db/index.ts';
-import type { Role } from '../../db/schema/employees.schema.ts';
-import type { AuthedRequest } from '../../config/middleware.ts';
-import type { AuthedEmployee } from '../../types/express.ts';
+import { db } from '../db/client.ts';
+import { employees } from '../db/index.ts';
+import type { Role } from '../db/schema/employees.schema.ts';
+import type { AuthedRequest } from './require-auth.ts';
+import type { AuthedEmployee } from '../types/express.ts';
 
 export const requireRoles = (allowedRoles: Role[]) => {
   return async (
@@ -30,6 +30,30 @@ export const requireRoles = (allowedRoles: Role[]) => {
         return;
       }
 
+      return next();
+    }
+
+    // Fast path: requireAuth already loaded and status-validated the employee row.
+    const existing = req.employee;
+    if (existing && existing.id === req.session.employeeId) {
+      if (existing.status !== 'active') {
+        res.status(403).json({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'Active status required',
+          },
+        });
+        return;
+      }
+      if (!allowedRoles.includes(existing.role)) {
+        res.status(403).json({
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You do not have permission to perform this action.',
+          },
+        });
+        return;
+      }
       return next();
     }
 

@@ -6,7 +6,7 @@ import {
   trainingCourseAssignments,
   trainingCourses,
 } from '../../db/index.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 
 /**
  * Single source of truth for unlocking a supervisor's portal.

@@ -140,7 +140,6 @@ async function primeCourse() {
         rootCourseId: live.id,
         changeSummaryEn: live.changeSummaryEn,
         changeSummaryEs: live.changeSummaryEs,
-        assignUsers: live.assignUsers,
         stationIds: live.stationIds,
         locationIds: live.locationIds,
         jobIds: live.jobIds,

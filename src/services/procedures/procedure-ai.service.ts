@@ -6,7 +6,7 @@ import {
   type Block,
   type CreateProcedureInput,
   type ProcedureBody,
-} from '../../db/procedure.schema.ts';
+} from '../../db/schema/procedures.schema.ts';
 
 export interface ExtractedBlockRaw {
   id?: string;
@@ -387,7 +387,7 @@ async function callOpenAiCompatible(
   };
 
   if (isOpenRouter) {
-    headers['HTTP-Referer'] = 'https://lms.baysics.app';
+    headers['HTTP-Referer'] = config.frontendBaseUrl;
     headers['X-Title'] = 'LMS Backend';
   }
 

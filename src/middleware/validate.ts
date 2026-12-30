@@ -1,7 +1,7 @@
 import { type RequestHandler } from 'express';
 import httpStatus from 'http-status';
 import type { ZodError, ZodType } from 'zod';
-import ApiError from '../utils/ApiError.ts';
+import ApiError from '../shared/utils/ApiError.ts';
 
 export interface ValidationIssue {
   field: string;

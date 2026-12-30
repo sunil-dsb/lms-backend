@@ -1,8 +1,8 @@
 import express, { type Router } from 'express';
 import * as stationsController from '../../controllers/v1/stations.controller.ts';
-import { requireAuth } from '../../config/middleware.ts';
-import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
-import { createLimiter } from '../../shared/middleware/rateLimit.middleware.ts';
+import { requireAuth } from '../../middleware/require-auth.ts';
+import { requireRoles } from '../../middleware/requireRoles.middleware.ts';
+import { createLimiter } from '../../middleware/rateLimit.middleware.ts';
 
 const stationsRoute: Router = express.Router();
 

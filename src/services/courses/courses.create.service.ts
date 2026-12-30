@@ -12,7 +12,7 @@ import {
   type CreateCourseInput,
 } from '../../db/index.ts';
 import { logger } from '../../config/logger.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
 import type { CourseWithChapters } from './courses.shared.ts';
 import { assertChaptersHaveQuizQuestions } from './courses.shared.ts';
@@ -78,39 +78,23 @@ export async function syncCourseStationAssignments(
 
   const empIds: string[] = stationEmployees.map((e: { id: string }) => e.id);
 
-  for (const empId of empIds) {
-    await tx
-      .insert(trainingCourseAssignments)
-      .values({
+  await tx
+    .insert(trainingCourseAssignments)
+    .values(
+      empIds.map((employeeId) => ({
         courseId,
-        employeeId: empId,
+        employeeId,
         dueDate: dueDateStr,
         isRequired: true,
         currentChapterId: firstChapter.id,
-      })
-      .onConflictDoNothing({
-        target: [
-          trainingCourseAssignments.courseId,
-          trainingCourseAssignments.employeeId,
-        ],
-      });
-  }
-
-  const [course] = await tx
-    .select({ assignUsers: trainingCourses.assignUsers })
-    .from(trainingCourses)
-    .where(eq(trainingCourses.id, courseId))
-    .limit(1);
-
-  const currentUsers = course?.assignUsers || [];
-  const updatedUsers = Array.from(new Set([...currentUsers, ...empIds]));
-  await tx
-    .update(trainingCourses)
-    .set({
-      assignUsers: updatedUsers,
-      updatedAt: new Date(),
-    })
-    .where(eq(trainingCourses.id, courseId));
+      })),
+    )
+    .onConflictDoNothing({
+      target: [
+        trainingCourseAssignments.courseId,
+        trainingCourseAssignments.employeeId,
+      ],
+    });
 }
 
 /**
@@ -132,7 +116,6 @@ export async function createCourse(
         purposeEn: input.purposeEn,
         purposeEs: input.purposeEs,
         coverImage: input.coverImage ?? null,
-        assignUsers: input.assignUsers || [],
         stationIds: input.stationIds || [],
         status: 'published',
         createdBy: actor.userId || null,

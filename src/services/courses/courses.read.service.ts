@@ -8,8 +8,6 @@ import {
   ilike,
   or,
   count,
-  isNull,
-  isNotNull,
   inArray,
   sql,
 } from 'drizzle-orm';
@@ -21,6 +19,7 @@ import { db } from '../../db/client.ts';
 import {
   trainingCourses,
   trainingChapters,
+  trainingCourseAssignments,
   quiz,
   type TrainingCourseStatus,
 } from '../../db/index.ts';
@@ -74,6 +73,7 @@ export async function getCourseById(id: string): Promise<CourseWithChapters> {
  */
 export async function getCourseVersions(
   courseId: string,
+  options?: { publishedOnly?: boolean },
 ): Promise<CourseWithChapters[]> {
   const [current] = await db
     .select()
@@ -89,47 +89,54 @@ export async function getCourseVersions(
 
   const rootId = current.rootCourseId ?? current.id;
 
+  const lineageCondition = or(
+    eq(trainingCourses.id, rootId),
+    eq(trainingCourses.rootCourseId, rootId),
+  );
   const versionCourses = await db
     .select()
     .from(trainingCourses)
     .where(
-      or(
-        eq(trainingCourses.id, rootId),
-        eq(trainingCourses.rootCourseId, rootId),
-      ),
+      options?.publishedOnly
+        ? and(lineageCondition, eq(trainingCourses.status, 'published'))
+        : lineageCondition,
     )
     .orderBy(desc(trainingCourses.version), desc(trainingCourses.updatedAt));
 
-  return Promise.all(
-    versionCourses.map(async (course) => {
-      const chapterRows = await db
-        .select({
-          chapter: trainingChapters,
-          chapterQuiz: quiz,
-        })
-        .from(trainingChapters)
-        .leftJoin(quiz, eq(trainingChapters.quizId, quiz.id))
-        .where(eq(trainingChapters.courseId, course.id))
-        .orderBy(asc(trainingChapters.number));
+  if (versionCourses.length === 0) return [];
 
-      const chapters = chapterRows.map((r) => ({
-        ...r.chapter,
-        quiz: r.chapterQuiz
-          ? {
-              id: r.chapterQuiz.id,
-              attached: true,
-              questions: r.chapterQuiz.questions,
-              minCorrectAnswers: r.chapter.minCorrectAnswers ?? null,
-            }
-          : null,
-      }));
+  const versionIds = versionCourses.map((c) => c.id);
+  const allChapterRows = await db
+    .select({
+      chapter: trainingChapters,
+      chapterQuiz: quiz,
+    })
+    .from(trainingChapters)
+    .leftJoin(quiz, eq(trainingChapters.quizId, quiz.id))
+    .where(inArray(trainingChapters.courseId, versionIds))
+    .orderBy(asc(trainingChapters.number));
 
-      return {
-        ...course,
-        chapters,
-      };
-    }),
-  );
+  const chaptersByCourse = new Map<string, CourseWithChapters['chapters']>();
+  for (const r of allChapterRows) {
+    const list = chaptersByCourse.get(r.chapter.courseId) ?? [];
+    list.push({
+      ...r.chapter,
+      quiz: r.chapterQuiz
+        ? {
+            id: r.chapterQuiz.id,
+            attached: true,
+            questions: r.chapterQuiz.questions,
+            minCorrectAnswers: r.chapter.minCorrectAnswers ?? null,
+          }
+        : null,
+    });
+    chaptersByCourse.set(r.chapter.courseId, list);
+  }
+
+  return versionCourses.map((course) => ({
+    ...course,
+    chapters: chaptersByCourse.get(course.id) ?? [],
+  }));
 }
 
 /**
@@ -167,20 +174,12 @@ export async function listCourses(params: {
     );
   }
 
+  const hasAssignments = sql`exists (select 1 from ${trainingCourseAssignments} where ${trainingCourseAssignments.courseId} = ${trainingCourses.id})`;
+
   if (assignment === 'assigned') {
-    conditions.push(
-      and(
-        isNotNull(trainingCourses.assignUsers),
-        sql`cardinality(${trainingCourses.assignUsers}) > 0`,
-      )!,
-    );
+    conditions.push(hasAssignments);
   } else if (assignment === 'unassigned') {
-    conditions.push(
-      or(
-        isNull(trainingCourses.assignUsers),
-        sql`cardinality(${trainingCourses.assignUsers}) = 0`,
-      )!,
-    );
+    conditions.push(sql`not ${hasAssignments}`);
   }
 
   if (search && search.trim().length > 0) {
@@ -197,55 +196,47 @@ export async function listCourses(params: {
 
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-  // Total count
-  const countResult = await db
-    .select({ total: count() })
-    .from(trainingCourses)
-    .where(whereClause);
+  // Total count, paginated rows, and tab filter chip bucket counts run in parallel.
+  const [countResult, rows, countsResult] = await Promise.all([
+    db.select({ total: count() }).from(trainingCourses).where(whereClause),
+    db
+      .select({
+        course: trainingCourses,
+        chapterCount: count(trainingChapters.id),
+        quizCount: count(trainingChapters.quizId),
+        assignedCount: sql<number>`(select count(*)::int from ${trainingCourseAssignments} where ${trainingCourseAssignments.courseId} = ${trainingCourses.id})`,
+      })
+      .from(trainingCourses)
+      .leftJoin(
+        trainingChapters,
+        eq(trainingCourses.id, trainingChapters.courseId),
+      )
+      .where(whereClause)
+      .groupBy(trainingCourses.id)
+      .orderBy(desc(trainingCourses.updatedAt))
+      .limit(limit)
+      .offset(offset),
+    db
+      .select({
+        all: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived')`,
+        assigned: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived' and ${hasAssignments})`,
+        unassigned: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived' and not ${hasAssignments})`,
+        archived: sql<number>`count(*) filter (where ${trainingCourses.status} = 'archived')`,
+      })
+      .from(trainingCourses),
+  ]);
+
   const total = countResult[0]?.total ?? 0;
+  const countsRow = countsResult[0];
 
-  // Rows with chapter count & quiz count
-  const rows = await db
-    .select({
-      course: trainingCourses,
-      chapterCount: count(trainingChapters.id),
-      quizCount: count(trainingChapters.quizId),
-    })
-    .from(trainingCourses)
-    .leftJoin(
-      trainingChapters,
-      eq(trainingCourses.id, trainingChapters.courseId),
-    )
-    .where(whereClause)
-    .groupBy(trainingCourses.id)
-    .orderBy(desc(trainingCourses.updatedAt))
-    .limit(limit)
-    .offset(offset);
+  const items: CourseListItem[] = rows.map((r) => ({
+    ...r.course,
+    chapterCount: Number(r.chapterCount),
+    quizCount: Number(r.quizCount),
+    hasQuiz: Number(r.quizCount) > 0,
+    assignedCount: Number(r.assignedCount),
+  }));
 
-  const items: CourseListItem[] = rows.map((r) => {
-    const users = Array.isArray(r.course.assignUsers)
-      ? r.course.assignUsers
-      : [];
-    return {
-      ...r.course,
-      chapterCount: Number(r.chapterCount),
-      quizCount: Number(r.quizCount),
-      hasQuiz: Number(r.quizCount) > 0,
-      assignedCount: users.length,
-    };
-  });
-
-  // Bucket counts for the Courses tab filter chips (all / assigned /
-  // unassigned / archived) — one filtered-count query so the chips can stay
-  // right while the page itself only fetches the visible bucket's rows.
-  const [countsRow] = await db
-    .select({
-      all: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived')`,
-      assigned: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived' and ${trainingCourses.assignUsers} is not null and cardinality(${trainingCourses.assignUsers}) > 0)`,
-      unassigned: sql<number>`count(*) filter (where ${trainingCourses.status} <> 'archived' and (${trainingCourses.assignUsers} is null or cardinality(${trainingCourses.assignUsers}) = 0))`,
-      archived: sql<number>`count(*) filter (where ${trainingCourses.status} = 'archived')`,
-    })
-    .from(trainingCourses);
   const counts = {
     all: Number(countsRow?.all ?? 0),
     assigned: Number(countsRow?.assigned ?? 0),

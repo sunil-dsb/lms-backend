@@ -1,6 +1,6 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, lte, ne, sql } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
 import { procedures, quiz, type ProcedureStatus } from '../../db/index.ts';
@@ -12,9 +12,9 @@ import {
   type AuditActor,
 } from '../audit/audit.service.ts';
 
-import { subcategories } from '../../db/subcategories.schema.ts';
+import { subcategories } from '../../db/schema/subcategories.schema.ts';
 
-import { stations } from '../../db/stations.schema.ts';
+import { stations } from '../../db/schema/stations.schema.ts';
 
 import type { PublicProcedure } from './procedures.shared.ts';
 
@@ -32,9 +32,9 @@ export async function autoArchiveExpiredPromos(): Promise<void> {
       .where(
         and(
           eq(procedures.isPromo, true),
-          sql`${procedures.promoExpiresAt} IS NOT NULL`,
-          sql`${procedures.promoExpiresAt} <= NOW()`,
-          sql`${procedures.status} != 'archived'`,
+          isNotNull(procedures.promoExpiresAt),
+          lte(procedures.promoExpiresAt, new Date()),
+          ne(procedures.status, 'archived'),
         ),
       );
   } catch (err) {

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import {
   notifications,
@@ -448,7 +448,7 @@ export async function getLocationManagerUserIds(
         eq(employees.role, 'manager'),
         eq(employees.locationId, locationId),
         eq(employees.status, 'active'),
-        sql`${employees.userId} IS NOT NULL`,
+        isNotNull(employees.userId),
       ),
     );
   return rows

@@ -13,7 +13,7 @@ import { uuidIdParam } from '../../shared/common.validation.ts';
 import {
   categoryStatuses,
   type CategoryStatus,
-} from '../../db/categories.schema.ts';
+} from '../../db/schema/categories.schema.ts';
 
 export const listCategories = catchAsync(
   async (req: Request, res: Response): Promise<void> => {

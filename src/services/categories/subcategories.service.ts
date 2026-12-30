@@ -6,11 +6,11 @@ import {
   type PaginatedResult,
 } from '../../shared/utils/pagination.ts';
 import { db } from '../../db/client.ts';
-import { categories } from '../../db/categories.schema.ts';
+import { categories } from '../../db/schema/categories.schema.ts';
 import {
   subcategories,
   type SubcategoryStatus,
-} from '../../db/subcategories.schema.ts';
+} from '../../db/schema/subcategories.schema.ts';
 
 export interface PublicSubcategory {
   id: string;

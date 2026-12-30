@@ -9,7 +9,9 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { user } from './auth.schema.ts';
 import { employees } from './employees.schema.ts';
+import { locations } from './locations.schema.ts';
 import { trainingChapters } from './training-chapters.schema.ts';
 import { trainingCourses } from './training-courses.schema.ts';
 
@@ -55,11 +57,21 @@ export const trainingCourseAssignments = pgTable(
       t.employeeId,
     ),
     byCourse: index('training_course_assignments_course_idx').on(t.courseId),
+    byOverrideUntil: index('training_course_assignments_override_until_idx').on(
+      t.overrideUntil,
+    ),
   }),
 );
 
 export type TrainingCourseAssignment =
   typeof trainingCourseAssignments.$inferSelect;
+
+export const assignmentRuleScopes = [
+  'everyone',
+  'supervisors_only',
+  'role_station',
+] as const;
+export type AssignmentRuleScope = (typeof assignmentRuleScopes)[number];
 
 /**
  * Future-hire auto-assignment rules saved when "Also assign to future hires"
@@ -73,14 +85,23 @@ export const trainingCourseAssignmentRules = pgTable(
       .notNull()
       .references(() => trainingCourses.id, { onDelete: 'cascade' }),
     /** 'everyone' | 'supervisors_only' | 'role_station' */
-    scope: text('scope').notNull().default('everyone'),
-    locationId: uuid('location_id'),
-    supervisorId: uuid('supervisor_id'),
+    scope: text('scope')
+      .$type<AssignmentRuleScope>()
+      .notNull()
+      .default('everyone'),
+    locationId: uuid('location_id').references(() => locations.id, {
+      onDelete: 'set null',
+    }),
+    supervisorId: uuid('supervisor_id').references(() => employees.id, {
+      onDelete: 'set null',
+    }),
     jobIds: uuid('job_ids').array().notNull().default([]),
     stationIds: uuid('station_ids').array().notNull().default([]),
     isRequired: boolean('is_required').notNull().default(false),
     daysToComplete: integer('days_to_complete').notNull().default(7),
-    createdBy: text('created_by'),
+    createdBy: text('created_by').references(() => user.id, {
+      onDelete: 'set null',
+    }),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),

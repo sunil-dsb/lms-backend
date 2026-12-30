@@ -11,7 +11,6 @@ import {
 // Note: employees.userId is `text` (not uuid) because it references user.id
 // which Better Auth generates as a nanoid text string, not a UUID.
 import { sql as drizzleSql, relations } from 'drizzle-orm';
-export * from './auth.schema.ts';
 
 import { user } from './auth.schema.ts';
 import { locations } from './locations.schema.ts';
@@ -43,11 +42,6 @@ export type EmployeeStatus = (typeof employeeStatus)[number];
 
 export const languagePrefs = ['en', 'es'] as const;
 export type LanguagePref = (typeof languagePrefs)[number];
-
-// 'access' = short-lived bearer sent on every API call.
-// 'refresh' = long-lived token used only at /api/auth/refresh to mint a new pair.
-export const sessionKinds = ['access', 'refresh'] as const;
-export type SessionKind = (typeof sessionKinds)[number];
 
 export const employees = pgTable(
   'employees',

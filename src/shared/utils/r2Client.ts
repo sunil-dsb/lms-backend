@@ -1,4 +1,8 @@
-import { S3Client } from '@aws-sdk/client-s3';
+import {
+  PutObjectCommand,
+  S3Client,
+  type PutObjectCommandInput,
+} from '@aws-sdk/client-s3';
 import { logger } from '../../config/logger.ts';
 
 import config from '../../config/index.ts';
@@ -82,7 +86,27 @@ function pickExtension(originalName: string): string {
   return '';
 }
 
+/** Stores `body` under `key` in the configured bucket. */
+export async function putObject(
+  key: string,
+  body: NonNullable<PutObjectCommandInput['Body']>,
+  contentType?: string,
+): Promise<void> {
+  await getS3Client().send(
+    new PutObjectCommand({
+      Bucket: config.r2Bucket,
+      Key: key,
+      Body: body,
+      ...(contentType ? { ContentType: contentType } : {}),
+    }),
+  );
+}
+
 export function publicUrlFor(key: string): string {
-  const base = process.env.R2_PUBLIC_BASE_URL ?? '';
-  return `${base.replace(/\/$/, '')}/${key}`;
+  const base = (
+    config.r2PublicBaseUrl ??
+    process.env.R2_PUBLIC_BASE_URL ??
+    ''
+  ).replace(/\/$/, '');
+  return `${base}/${key}`;
 }

@@ -1,7 +1,7 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 import crypto from 'node:crypto';
-import * as notificationsService from '../v1/notifications.service.ts';
-import { eq, inArray, sql } from 'drizzle-orm';
+import * as notificationsService from '../notifications/notifications.service.ts';
+import { eq, inArray } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
 import { procedures, procedureRevisionHistory } from '../../db/index.ts';
@@ -15,11 +15,11 @@ import {
 import {
   procedureBodySchema,
   type UpdateProcedureInput,
-} from '../../db/procedure.schema.ts';
-import { subcategories } from '../../db/subcategories.schema.ts';
-import { categories } from '../../db/categories.schema.ts';
-import { stations } from '../../db/stations.schema.ts';
-import { employees } from '../../db/employee.schema.ts';
+} from '../../db/schema/procedures.schema.ts';
+import { subcategories } from '../../db/schema/subcategories.schema.ts';
+import { categories } from '../../db/schema/categories.schema.ts';
+import { stations } from '../../db/schema/stations.schema.ts';
+import { employees } from '../../db/schema/employees.schema.ts';
 import { trainingChapters } from '../../db/schema/training-chapters.schema.ts';
 import { updateCourse } from '../courses/courses.service.ts';
 import { pruneProcedureVersions } from '../versioning/version-limit.service.ts';
@@ -32,7 +32,8 @@ import {
   announcePromoIfActivated,
   publicProcedure,
   resolveAssignedUsers,
-  resolveProcedureNotificationRecipients,
+  resolveAssignedEmployeeUserIds,
+  sendProcedurePublishedNotifications,
 } from './procedures.shared.ts';
 
 export async function updateProcedure(
@@ -101,6 +102,10 @@ export async function updateProcedure(
           : existing.subcategoryId,
       stationIds:
         input.stationIds !== undefined ? input.stationIds : existing.stationIds,
+      assignUsers:
+        input.assignUsers !== undefined
+          ? input.assignUsers
+          : existing.assignUsers,
       isGeneral: targetIsGeneral,
       blocksEn: bodyEn ?? existing.blocksEn,
       blocksEs: bodyEs ?? existing.blocksEs,
@@ -151,12 +156,7 @@ export async function updateProcedure(
     const assigned = await db
       .select({ id: employees.id, role: employees.role })
       .from(employees)
-      .where(
-        sql`${employees.id} = ANY(ARRAY[${sql.join(
-          input.assignUsers.map((uid) => sql`${uid}::uuid`),
-          sql`, `,
-        )}])`,
-      );
+      .where(inArray(employees.id, input.assignUsers));
 
     if (assigned.length !== input.assignUsers.length) {
       throw Object.assign(
@@ -164,11 +164,13 @@ export async function updateProcedure(
         { errorCode: 'ASSIGNED_USER_NOT_FOUND' },
       );
     }
-    const invalidRoles = assigned.filter((a) => a.role !== 'employee');
+    const invalidRoles = assigned.filter(
+      (a) => a.role !== 'employee' && a.role !== 'supervisor',
+    );
     if (invalidRoles.length > 0) {
       throw Object.assign(
         new ApiError(
-          'Only users with the employee role can be assigned to procedures',
+          'Only employees and supervisors can be assigned to procedures',
           400,
         ),
         { errorCode: 'INVALID_ASSIGNED_USER_ROLE' },
@@ -269,16 +271,16 @@ export async function updateProcedure(
     }),
     ...(bodyEn !== undefined && { blocksEn: bodyEn }),
     ...(bodyEs !== undefined && { blocksEs: bodyEs }),
-    // Keep the prior body so employees can read the old and new
-    // wording together, including for minor edits that do not bump version.
-    ...(procedureBodyChanged && {
-      previousBlocksEn: existing.blocksEn,
-      previousBlocksEs: existing.blocksEs,
+    // Revision history is written to `procedure_revision_history` below for
+    // published procedures only (draft edits must not trigger "Review changes").
+    ...(existing.status !== 'draft' &&
+      contentOrQuizChanged && {
+        contentRevision: (existing.contentRevision ?? 1) + 1,
+      }),
+    ...(isFirstPublish && {
+      createdAt: now,
+      contentRevision: 1,
     }),
-    ...(contentOrQuizChanged && {
-      contentRevision: (existing.contentRevision ?? 1) + 1,
-    }),
-    ...(isFirstPublish && { createdAt: now }),
     ...(shouldBumpUpdatedAt && { updatedAt: now }),
   };
 
@@ -324,7 +326,11 @@ export async function updateProcedure(
       });
     }
 
-    if (procedureBodyChanged && contentOrQuizChanged) {
+    if (
+      existing.status !== 'draft' &&
+      procedureBodyChanged &&
+      contentOrQuizChanged
+    ) {
       const revision = (existing.contentRevision ?? 1) + 1;
       await tx
         .update(procedures)
@@ -419,40 +425,57 @@ export async function updateProcedure(
   const contentChanged =
     contentOrQuizChanged || input.createNewVersion === true;
   const promoJustActivated = Boolean(row.proc.isPromo && !existing.isPromo);
+  const prevAssignedSet = new Set(existing.assignUsers ?? []);
+  const newlyAssignedEmployeeIds = (row.proc.assignUsers ?? []).filter(
+    (empId) => !prevAssignedSet.has(empId),
+  );
   if (targetStatus === 'published' && contentChanged && !promoJustActivated) {
     const wasPublished = existing.status === 'published';
-    const type: 'procedure_published' | 'procedure_updated' = wasPublished
-      ? 'procedure_updated'
-      : 'procedure_published';
-
-    resolveProcedureNotificationRecipients({
+    sendProcedurePublishedNotifications({
+      procedureId: id,
+      titleEn: row.proc.titleEn,
+      slug: row.proc.slug,
+      revision: row.proc.contentRevision ?? 1,
       assignUsers: row.proc.assignUsers,
       stationIds: row.proc.stationIds,
       actorUserId: actor?.userId,
-      procedureId: id,
-    })
-      .then((userIds) => {
-        if (userIds.length === 0) return;
-        return notificationsService.notifyMany(userIds, type, {
-          title: wasPublished
-            ? `Procedure updated: ${row.proc.titleEn}`
-            : `New procedure published: ${row.proc.titleEn}`,
-          message: wasPublished
-            ? `"${row.proc.titleEn}" has been updated. Please review the changes.`
-            : `"${row.proc.titleEn}" has been published. Please review it.`,
-          actionUrl: `/procedures/${row.proc.slug}`,
-          metadata: {
-            procedureId: id,
-            procedureTitle: row.proc.titleEn,
-            slug: row.proc.slug,
-            revision: row.proc.contentRevision ?? 1,
+      isUpdate: wasPublished,
+      newlyAssignedEmployeeIds,
+    }).catch((err) => {
+      logger.error(
+        { err, procedureId: id },
+        'Failed to send procedure update notifications',
+      );
+    });
+  } else if (
+    targetStatus === 'published' &&
+    newlyAssignedEmployeeIds.length > 0 &&
+    !promoJustActivated
+  ) {
+    resolveAssignedEmployeeUserIds(newlyAssignedEmployeeIds, actor?.userId)
+      .then((assignedUserIds) => {
+        if (assignedUserIds.length === 0) return;
+        return notificationsService.notifyMany(
+          assignedUserIds,
+          'procedure_published',
+          {
+            title: `Procedure assigned to you: ${row.proc.titleEn}`,
+            message: `"${row.proc.titleEn}" has been assigned to you. Please review it.`,
+            actionUrl: `/procedures/${row.proc.slug}`,
+            metadata: {
+              procedureId: id,
+              procedureTitle: row.proc.titleEn,
+              slug: row.proc.slug,
+              revision: row.proc.contentRevision ?? 1,
+              assigned: true,
+            },
           },
-        });
+        );
       })
       .catch((err) => {
         logger.error(
           { err, procedureId: id },
-          'Failed to send procedure update notifications',
+          'Failed to send procedure assignment notifications',
         );
       });
   }

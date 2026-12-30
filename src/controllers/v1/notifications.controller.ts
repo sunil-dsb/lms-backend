@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import catchAsync from '../../shared/utils/catchAsync.ts';
-import * as notificationsService from '../../services/v1/notifications.service.ts';
+import * as notificationsService from '../../services/notifications/notifications.service.ts';
 import { ROLES } from '../../db/schema/employees.schema.ts';
 import { DIGEST_FREQUENCIES } from '../../db/schema/notifications.schema.ts';
 

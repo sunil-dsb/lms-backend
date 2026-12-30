@@ -1,5 +1,4 @@
 import express, { type Router } from 'express';
-import config from '../../config/index.ts';
 import authRoute from './auth.route.ts';
 import employeesRoute from './employees.route.ts';
 import proceduresRoute from './procedures.route.ts';
@@ -15,10 +14,10 @@ import chaptersRoute from './chapters.route.ts';
 import auditRoute from './audit.route.ts';
 import notificationsRoute from './notifications.route.ts';
 import { importProcedure } from '../../controllers/v1/procedures.controller.ts';
-import { requireAuth } from '../../config/middleware.ts';
-import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
-import { createLimiter } from '../../shared/middleware/rateLimit.middleware.ts';
-import { documentUpload } from '../../shared/middleware/upload.middleware.ts';
+import { requireAuth } from '../../middleware/require-auth.ts';
+import { requireRoles } from '../../middleware/requireRoles.middleware.ts';
+import { createLimiter } from '../../middleware/rateLimit.middleware.ts';
+import { documentUpload } from '../../middleware/upload.middleware.ts';
 
 const router: Router = express.Router();
 
@@ -90,23 +89,16 @@ const defaultRoutes = [
   },
 ];
 
-const devRoutes: { path: string; route: Router }[] = [];
-
 defaultRoutes.forEach((route) => {
   router.use(route.path, route.route);
 });
 
-if (config.env === 'development') {
-  devRoutes.forEach((route) => {
-    router.use(route.path, route.route);
-  });
-}
-
 // Alias route: POST /api/v1/import/procedures
+// Same role set as POST /api/v1/procedures/import.
 router.post(
   '/import/procedures',
   requireAuth,
-  requireRoles(['super_admin']),
+  requireRoles(['super_admin', 'manager']),
   createLimiter({
     limit: 20,
     message: 'Too many procedure import requests, please try again later.',

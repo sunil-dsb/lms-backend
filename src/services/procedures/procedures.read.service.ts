@@ -1,6 +1,6 @@
 import ApiError from '../../shared/utils/ApiError.ts';
 
-import { and, desc, eq, gt, lte, max, sql, or } from 'drizzle-orm';
+import { and, desc, eq, gt, ne, sql, or } from 'drizzle-orm';
 
 import { db } from '../../db/client.ts';
 import {
@@ -8,22 +8,23 @@ import {
   procedureReviews,
   procedureRevisionHistory,
   categories,
+  type ProcedureStatus,
 } from '../../db/index.ts';
 import { trainingCourseAssignments } from '../../db/schema/training-course-assignments.schema.ts';
 
-import { subcategories } from '../../db/subcategories.schema.ts';
-import { employees } from '../../db/employee.schema.ts';
+import { subcategories } from '../../db/schema/subcategories.schema.ts';
+import { employees } from '../../db/schema/employees.schema.ts';
 
 import { trainingChapters } from '../../db/schema/training-chapters.schema.ts';
 
 import type { PublicProcedure } from './procedures.shared.ts';
 
 import {
+  buildProcedureVisibilityPredicate,
   parseStoredBody,
   publicProcedure,
   resolveAssignedUsers,
 } from './procedures.shared.ts';
-import { listProcedures } from './procedures.list.service.ts';
 
 async function checkSupervisorProcedureVisibility(
   employeeId: string,
@@ -31,23 +32,29 @@ async function checkSupervisorProcedureVisibility(
   trainingCourseId?: string,
   isSupervisor: boolean = false,
 ): Promise<boolean> {
-  // First, check standard visibility (station scope + completed courses).
+  // First, check standard visibility (station scope + completed courses)
+  // with the same predicate the directory listing uses.
   const [employee] = await db
     .select({ stationIds: employees.stationIds })
     .from(employees)
     .where(eq(employees.id, employeeId))
     .limit(1);
-  const standardVisible = await listProcedures(
-    {
-      assignedEmployeeId: employeeId,
-      stationIds: employee?.stationIds ?? [],
-      procedureIds: [procedureId],
-      viewerIsSupervisor: isSupervisor,
-    },
-    1,
-    1,
-  );
-  if (standardVisible.items.length > 0) return true;
+  const [visibleProcedure] = await db
+    .select({ id: procedures.id })
+    .from(procedures)
+    .where(
+      and(
+        eq(procedures.id, procedureId),
+        ne(procedures.status, 'archived'),
+        buildProcedureVisibilityPredicate({
+          employeeId,
+          stationIds: employee?.stationIds ?? [],
+          viewerIsSupervisor: isSupervisor,
+        }),
+      ),
+    )
+    .limit(1);
+  if (visibleProcedure) return true;
 
   // If no trainingCourseId context, standard visibility is the only check
   if (!trainingCourseId) return false;
@@ -97,9 +104,8 @@ async function checkSupervisorProcedureVisibility(
 }
 
 /** Fetch a single procedure by slug (used by the public doc view). Returns
- *  `null` when the slug doesn't match anything — the caller decides whether
- *  404 or just an empty result. Works for both drafts and published;
- *  status-based gating happens at the route layer. */
+ *  `null` when the slug doesn't match anything. Authors/oversight (super_admin,
+ *  manager) can read any status; everyone else only sees published rows. */
 export async function getProcedureBySlug(
   slug: string,
   actor?:
@@ -134,32 +140,26 @@ export async function getProcedureBySlug(
     .limit(1);
   if (!row) return null;
 
-  // Auto-archive promo dish if expired
-  if (
+  // Expired promo dishes are archived by the cron job. Treat them as archived
+  // for access control without writing on a GET: non-admins are blocked
+  // immediately, while admins get the same archived response shape as before.
+  const promoExpired =
     row.proc.isPromo &&
-    row.proc.promoExpiresAt &&
-    new Date(row.proc.promoExpiresAt).getTime() <= Date.now() &&
-    row.proc.status !== 'archived'
-  ) {
-    const now = new Date();
-    await db
-      .update(procedures)
-      .set({
-        previousStatus: row.proc.status,
-        status: 'archived',
-        updatedAt: now,
-      })
-      .where(eq(procedures.id, row.proc.id));
-    row.proc.status = 'archived';
-  }
+    row.proc.promoExpiresAt != null &&
+    new Date(row.proc.promoExpiresAt).getTime() <= Date.now();
+  const effectiveStatus: ProcedureStatus =
+    promoExpired && row.proc.status !== 'archived'
+      ? 'archived'
+      : row.proc.status;
 
   const isAdmin =
     Boolean(actor?.isSuperAdmin) ||
     actor?.role === 'super_admin' ||
     actor?.role === 'manager';
 
-  // Archived procedures are not visible to regular employees
-  if (!isAdmin && row.proc.status === 'archived') {
+  // Non-admin viewers only ever see published procedures: drafts stay private
+  // to authors and archived rows (including expired promos) are hidden.
+  if (!isAdmin && effectiveStatus !== 'published') {
     return null;
   }
 
@@ -182,6 +182,7 @@ export async function getProcedureBySlug(
 
   const pub = publicProcedure({
     ...row.proc,
+    status: effectiveStatus,
     subcategory: row.subcategory,
     category: row.category,
   });
@@ -199,37 +200,11 @@ export async function getProcedureBySlug(
       .limit(1);
     const reviewedRevision = review?.reviewedRevision;
     const currentRevision = row.proc.contentRevision ?? 1;
-    let effectiveReviewedRevision = reviewedRevision ?? 1;
-    let hasUnreviewedChanges: boolean;
-
-    if (reviewedRevision !== undefined) {
-      hasUnreviewedChanges = currentRevision > reviewedRevision;
-    } else if (currentRevision <= 1) {
-      hasUnreviewedChanges = false;
-    } else {
-      // No explicit review yet: revisions created before the employee account
-      // existed are not "changes" to them. Baseline them to their account age.
-      const [employeeRow] = await db
-        .select({ createdAt: employees.createdAt })
-        .from(employees)
-        .where(eq(employees.id, actor.employeeId))
-        .limit(1);
-      if (!employeeRow) {
-        hasUnreviewedChanges = false;
-      } else {
-        const [baseline] = await db
-          .select({ revision: max(procedureRevisionHistory.revision) })
-          .from(procedureRevisionHistory)
-          .where(
-            and(
-              eq(procedureRevisionHistory.procedureId, row.proc.id),
-              lte(procedureRevisionHistory.createdAt, employeeRow.createdAt),
-            ),
-          );
-        effectiveReviewedRevision = baseline?.revision ?? 1;
-        hasUnreviewedChanges = currentRevision > effectiveReviewedRevision;
-      }
-    }
+    const effectiveReviewedRevision = reviewedRevision ?? 1;
+    // Only show "Review changes" for employees who have already reviewed
+    // this procedure previously and it has since been revised.
+    const hasUnreviewedChanges =
+      reviewedRevision !== undefined && currentRevision > reviewedRevision;
 
     pub.hasUnreviewedChanges = hasUnreviewedChanges;
     if (pub.hasUnreviewedChanges) {
@@ -269,6 +244,31 @@ export async function getProcedureBySlug(
 
   if (isAdmin) {
     pub.assignUsers = await resolveAssignedUsers(row.proc.assignUsers);
+    if (!pub.previousBodyEn && !pub.previousBodyEs) {
+      const [latestHistory] = await db
+        .select({
+          previousBlocksEn: procedureRevisionHistory.previousBlocksEn,
+          previousBlocksEs: procedureRevisionHistory.previousBlocksEs,
+        })
+        .from(procedureRevisionHistory)
+        .where(eq(procedureRevisionHistory.procedureId, row.proc.id))
+        .orderBy(desc(procedureRevisionHistory.revision))
+        .limit(1);
+      if (latestHistory) {
+        pub.previousBodyEn = latestHistory.previousBlocksEn
+          ? parseStoredBody(
+              latestHistory.previousBlocksEn,
+              `${row.proc.id}/latestPreviousBlocksEn`,
+            )
+          : null;
+        pub.previousBodyEs = latestHistory.previousBlocksEs
+          ? parseStoredBody(
+              latestHistory.previousBlocksEs,
+              `${row.proc.id}/latestPreviousBlocksEs`,
+            )
+          : null;
+      }
+    }
   } else {
     const employeeId = actor?.employeeId;
     pub.isDirectlyAssigned = Boolean(
@@ -336,6 +336,7 @@ export async function markProcedureReviewed(
  */
 export async function getProcedureVersions(
   idOrSlug: string,
+  options?: { publishedOnly?: boolean },
 ): Promise<PublicProcedure[]> {
   const isUuid =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
@@ -375,12 +376,18 @@ export async function getProcedureVersions(
 
   const rootId = current.rootProcedureId ?? current.id;
 
+  const lineageCondition = or(
+    eq(procedures.id, rootId),
+    eq(procedures.rootProcedureId, rootId),
+  );
   const rows = await db
     .select({ proc: procedures, subcategory: subcategories })
     .from(procedures)
     .leftJoin(subcategories, eq(subcategories.id, procedures.subcategoryId))
     .where(
-      or(eq(procedures.id, rootId), eq(procedures.rootProcedureId, rootId)),
+      options?.publishedOnly
+        ? and(lineageCondition, eq(procedures.status, 'published'))
+        : lineageCondition,
     )
     .orderBy(desc(procedures.version), desc(procedures.updatedAt));
 

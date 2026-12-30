@@ -12,7 +12,7 @@ import {
 import { logger } from '../../config/logger.ts';
 
 import { recordAudit, type AuditActor } from '../audit/audit.service.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import { hasValidAuthoredQuestion } from './course-assignments.employee-read.service.ts';
 import { applyRuleToExistingEmployees } from './course-assignments.rules.service.ts';
 
@@ -41,7 +41,6 @@ export async function assignCourse(
         id: trainingCourses.id,
         titleEn: trainingCourses.titleEn,
         contentRevision: trainingCourses.contentRevision,
-        assignUsers: trainingCourses.assignUsers,
         stationIds: trainingCourses.stationIds,
         locationIds: trainingCourses.locationIds,
         jobIds: trainingCourses.jobIds,
@@ -316,35 +315,7 @@ export async function assignCourse(
       newlyAssignedIds = inserted.map((r) => r.employeeId);
     }
 
-    const current = existing.assignUsers || [];
-    let nextUsers: string[];
-    if (allowedEmployeeIds) {
-      // A supervisor's "replace" is scoped to their own team. Keep every
-      // assignee who is not on their team, and only remove team members that
-      // are no longer in the new target set.
-      const targetSet = new Set(targetEmployeeIds);
-      nextUsers =
-        input.mode === 'replace'
-          ? Array.from(
-              new Set([
-                ...current.filter(
-                  (employeeId) =>
-                    !allowedEmployeeIds.has(employeeId) ||
-                    targetSet.has(employeeId),
-                ),
-                ...targetEmployeeIds,
-              ]),
-            )
-          : Array.from(new Set([...current, ...targetEmployeeIds]));
-    } else {
-      nextUsers =
-        input.mode === 'replace'
-          ? targetEmployeeIds
-          : Array.from(new Set([...current, ...targetEmployeeIds]));
-    }
-
     const courseUpdates: Record<string, unknown> = {
-      assignUsers: nextUsers,
       updatedAt: new Date(),
     };
     // Station/location/job rules are course-wide defaults. Supervisors may use
@@ -433,10 +404,15 @@ export async function assignCourse(
       }
     }
 
+    const currentAssignmentRows = await tx
+      .select({ employeeId: trainingCourseAssignments.employeeId })
+      .from(trainingCourseAssignments)
+      .where(eq(trainingCourseAssignments.courseId, courseId));
+
     return {
       courseId,
       assignedCount: targetEmployeeIds.length,
-      assignUsers: nextUsers,
+      assignUsers: currentAssignmentRows.map((row) => row.employeeId),
       _notifyEmployeeIds: newlyAssignedIds,
       _courseTitle: existing.titleEn,
       _dueDate: assignmentDueDate,

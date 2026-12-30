@@ -8,8 +8,8 @@ import {
   archiveCategory,
   unarchiveCategory,
 } from '../../controllers/v1/categories.controller.ts';
-import { requireAuth } from '../../config/middleware.ts';
-import { requireRoles } from '../../shared/middleware/requireRoles.middleware.ts';
+import { requireAuth } from '../../middleware/require-auth.ts';
+import { requireRoles } from '../../middleware/requireRoles.middleware.ts';
 
 import {
   listSubcategories,
@@ -21,7 +21,7 @@ import {
   unarchiveSubcategoryAdmin,
 } from '../../controllers/v1/subcategories.controller.ts';
 
-import { createLimiter } from '../../shared/middleware/rateLimit.middleware.ts';
+import { createLimiter } from '../../middleware/rateLimit.middleware.ts';
 
 const categoriesRoute: Router = express.Router();
 

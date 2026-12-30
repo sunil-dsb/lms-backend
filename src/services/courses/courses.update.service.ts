@@ -23,7 +23,7 @@ import {
   type UpdateCourseInput,
 } from '../../db/index.ts';
 import { logger } from '../../config/logger.ts';
-import * as notificationsService from '../v1/notifications.service.ts';
+import * as notificationsService from '../notifications/notifications.service.ts';
 import {
   recordAudit,
   diffChanges,
@@ -72,8 +72,6 @@ export async function updateCourse(
     if (input.purposeEs !== undefined) updateValues.purposeEs = input.purposeEs;
     if (input.coverImage !== undefined)
       updateValues.coverImage = input.coverImage;
-    if (input.assignUsers !== undefined)
-      updateValues.assignUsers = input.assignUsers;
     if (input.stationIds !== undefined)
       updateValues.stationIds = input.stationIds;
     const rootCourseId = existing.rootCourseId ?? existing.id;
@@ -95,7 +93,6 @@ export async function updateCourse(
         rootCourseId: rootCourseId,
         changeSummaryEn: existing.changeSummaryEn,
         changeSummaryEs: existing.changeSummaryEs,
-        assignUsers: existing.assignUsers,
         stationIds: existing.stationIds,
         locationIds: existing.locationIds,
         jobIds: existing.jobIds,
@@ -293,7 +290,6 @@ export async function updateCourse(
           'changeSummaryEn',
           'changeSummaryEs',
           'status',
-          'assignUsers',
           'stationIds',
         ],
       ) ?? {};
